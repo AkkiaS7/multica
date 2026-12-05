@@ -7,6 +7,7 @@ on:
       # tags broadly at the trigger layer, then enforce strict semver below.
       - "v*.*.*"
       - "!v*-dirty*"
+      - "!v*-selfhost.*"
 
 permissions:
   contents: write
@@ -20,6 +21,7 @@ concurrency:
 
 jobs:
   verify:
+    if: github.repository == 'multica-ai/multica'
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.release_meta.outputs.tag_name }}
