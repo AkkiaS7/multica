@@ -7,7 +7,6 @@ on:
       # tags broadly at the trigger layer, then enforce strict semver below.
       - "v*.*.*"
       - "!v*-dirty*"
-      - "!v*-selfhost.*"
 
 permissions:
   contents: write
@@ -21,7 +20,6 @@ concurrency:
 
 jobs:
   verify:
-    if: github.repository == 'multica-ai/multica'
     runs-on: ubuntu-latest
     outputs:
       tag_name: ${{ steps.release_meta.outputs.tag_name }}
@@ -52,6 +50,16 @@ jobs:
           else
             echo "is_stable=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Verify selfhost release
+        if: github.repository == 'AkkiaS7/multica'
+        shell: bash
+        run: |
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-selfhost\.[1-9][0-9]*$ ]]; then
+            echo "::error::Expected a release tag in the form vX.Y.Z-selfhost.N."
+            exit 1
+          fi
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/selfhost
 
       - name: Setup Go
         uses: actions/setup-go@v5
