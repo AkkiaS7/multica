@@ -3,8 +3,6 @@ name: Fork images
 on:
   pull_request:
     branches: [selfhost]
-  push:
-    branches: ['ci/fork-images/**']
 
 permissions:
   contents: read
