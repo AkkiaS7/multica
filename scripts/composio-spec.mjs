@@ -13,10 +13,6 @@
 // After an update, run `node --test scripts/fake-composio.test.mjs` and
 // `go test ./pkg/composio/... ./internal/integrations/composio/...` (from
 // server/): a failure there is Composio's API moving under the fake or the SDK.
-//
-// .github/workflows/composio-spec-drift.yml runs `update` against the live spec
-// every day and fails, with the diff and those test results in its summary,
-// when the snapshot no longer matches.
 
 import { readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";

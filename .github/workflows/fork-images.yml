@@ -1,0 +1,40 @@
+name: Fork images
+
+on:
+  pull_request:
+    branches: [selfhost]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.component }} (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [backend, web]
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.component == 'backend' && 'Dockerfile' || 'Dockerfile.web' }}
+          pull: true
+          cache-from: type=gha,scope=fork-${{ matrix.component }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=fork-${{ matrix.component }}-${{ matrix.arch }}
+
+  required:
+    name: Fork image build
+    if: always()
+    needs: build
+    runs-on: ubuntu-24.04
+    env:
+      BUILD_RESULT: ${{ needs.build.result }}
+    steps:
+      - run: test "$BUILD_RESULT" = success
