@@ -4,20 +4,14 @@ on:
   pull_request:
     branches: [selfhost]
   push:
-    tags:
-      - 'v*.*.*-selfhost.*'
+    branches: ['ci/fork-images/**']
 
 permissions:
   contents: read
 
-concurrency:
-  group: fork-images-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   build:
     name: Build ${{ matrix.component }} (${{ matrix.arch }})
-    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -39,79 +33,10 @@ jobs:
 
   required:
     name: Fork image build
-    if: always() && github.event_name == 'pull_request'
+    if: always()
     needs: build
     runs-on: ubuntu-24.04
     env:
       BUILD_RESULT: ${{ needs.build.result }}
     steps:
       - run: test "$BUILD_RESULT" = success
-
-  verify-tag:
-    if: github.event_name == 'push' && github.repository == 'AkkiaS7/multica'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify release tag and ancestry
-        shell: bash
-        run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-selfhost\.[1-9][0-9]*$ ]]; then
-            echo "::error::Expected a release tag in the form vX.Y.Z-selfhost.N."
-            exit 1
-          fi
-          git merge-base --is-ancestor HEAD refs/remotes/origin/selfhost
-
-  publish:
-    name: Publish ${{ matrix.component }}
-    needs: verify-tag
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - component: backend
-            dockerfile: Dockerfile
-          - component: web
-            dockerfile: Dockerfile.web
-    env:
-      IMAGE: ghcr.io/akkias7/multica-${{ matrix.component }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
-        id: image
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          platforms: linux/amd64,linux/arm64
-          pull: true
-          push: true
-          tags: ${{ env.IMAGE }}:${{ github.ref_name }}
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-            org.opencontainers.image.version=${{ github.ref_name }}
-          build-args: |
-            VERSION=${{ github.ref_name }}
-            COMMIT=${{ github.sha }}
-            NEXT_PUBLIC_APP_VERSION=${{ github.ref_name }}
-      - name: Record image digest
-        env:
-          DIGEST: ${{ steps.image.outputs.digest }}
-        run: printf '`%s:%s@%s`\n' "$IMAGE" "$GITHUB_REF_NAME" "$DIGEST" >> "$GITHUB_STEP_SUMMARY"
