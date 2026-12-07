@@ -3,10 +3,12 @@ package daemonws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -146,6 +148,22 @@ func (l *RuntimeLease) MarkDBWriteScheduled(at time.Time) {
 	l.mu.Unlock()
 }
 
+// PrincipalUserID is the account a connection acts for: the user behind a user
+// credential, or the owner an mdt_ token is bound to. It is empty for a
+// Qoder-managed connection, whose credential has no human owner.
+func (i ClientIdentity) PrincipalUserID() string {
+	if i.DaemonID != "" {
+		return i.DaemonTokenOwnerID
+	}
+	return i.UserID
+}
+
+// ErrConnectionRevoked is returned by a heartbeat or RPC handler when the
+// connection's credential no longer authorizes anything, such as when its
+// account has been deleted. The hub answers the frame (an RPC gets the status
+// and body the handler returned) and then closes the connection.
+var ErrConnectionRevoked = errors.New("daemon connection revoked")
+
 // AuthorizedWorkspaceIDs returns the connection's workspace scope in stable
 // order, preferring the multi-workspace field and falling back to WorkspaceID
 // for older tests/callers.
@@ -227,6 +245,25 @@ type client struct {
 	// guarded by hbMu. See heartbeat_queue.go.
 	hbMu sync.Mutex
 	hb   heartbeatQueue
+
+	// revoked stops the write pump from writing anything still queued;
+	// finalFrame is the one frame it writes before closing. See Hub.revoke.
+	revoked    atomic.Bool
+	finalFrame atomic.Pointer[[]byte]
+
+	// heldPrincipal is the account a PrincipalHold was taken for at
+	// register, released at unregister. Written before the client is
+	// published and read once by unregister.
+	heldPrincipal string
+	heldBy        *PrincipalHold
+}
+
+// PrincipalHold is told when a connection acting for an account opens and
+// closes on this node, one Retain per connection and one Release when it
+// closes. See Hub.SetPrincipalHold.
+type PrincipalHold struct {
+	Retain  func(userID string)
+	Release func(userID string)
 }
 
 // trySend delivers frame to the write pump without blocking and without ever
@@ -391,6 +428,81 @@ type Hub struct {
 	// ID; see WatchTaskAvailable.
 	watchMu      sync.Mutex
 	taskWatchers map[string]map[chan struct{}]struct{}
+
+	principalHold atomic.Pointer[PrincipalHold]
+	accountCheck  atomic.Pointer[AccountRevokedCheck]
+}
+
+// AccountRevokedCheck reports whether the account a connection acts for has
+// been deleted. An error means the state is unknown.
+type AccountRevokedCheck func(ctx context.Context, userID string) (bool, error)
+
+// SetAccountRevokedCheck installs the check the hub runs when a connection
+// may have missed its account's deletion notice: right after it registers,
+// and when RecheckAccount reports the notice path for the account became
+// ready. A deleted account's connection is closed. Set it before serving
+// connections.
+func (h *Hub) SetAccountRevokedCheck(check AccountRevokedCheck) {
+	if h == nil {
+		return
+	}
+	if check == nil {
+		h.accountCheck.Store(nil)
+		return
+	}
+	h.accountCheck.Store(&check)
+}
+
+// RecheckAccount runs the account check for every connection acting for
+// userID on this node, closing them if the account has been deleted. A
+// deletion notice published before this node could receive it is caught
+// here: the deletion is recorded before its notice is published.
+func (h *Hub) RecheckAccount(userID string) {
+	userID = strings.ToLower(strings.TrimSpace(userID))
+	if h == nil || userID == "" {
+		return
+	}
+	h.mu.RLock()
+	held := false
+	for c := range h.clients {
+		if c.heldPrincipal == userID || strings.ToLower(c.identity.PrincipalUserID()) == userID {
+			held = true
+			break
+		}
+	}
+	h.mu.RUnlock()
+	if held && h.accountDeleted(userID) {
+		h.DisconnectAccount(userID)
+	}
+}
+
+// accountDeleted runs the installed check. An unknown state keeps the
+// connection: its next claim or heartbeat checks again and refuses then.
+func (h *Hub) accountDeleted(userID string) bool {
+	check := h.accountCheck.Load()
+	if check == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	deleted, err := (*check)(ctx, userID)
+	if err != nil {
+		slog.Warn("daemon websocket: account state check failed", "user_id", userID, "error", err)
+		return false
+	}
+	return deleted
+}
+
+// SetPrincipalHold installs the hooks told about each connection's account.
+// The server uses them so this node keeps receiving the account's relayed
+// user-scope notices (its deletion) while it holds a daemon connection for
+// it, even with no realtime connection of that account here. Set it before
+// serving connections.
+func (h *Hub) SetPrincipalHold(hold *PrincipalHold) {
+	if h == nil {
+		return
+	}
+	h.principalHold.Store(hold)
 }
 
 func NewHub() *Hub {
@@ -534,6 +646,12 @@ func (h *Hub) HandleWebSocket(w http.ResponseWriter, r *http.Request, identity C
 	}
 	c.ctx, c.cancel = context.WithCancel(context.Background())
 	h.register(c)
+	// The credential was checked before the upgrade; a deletion committed
+	// since, whose notice ran before this connection was registered, would
+	// otherwise go unnoticed until the next claim or heartbeat.
+	if principal := strings.ToLower(strings.TrimSpace(identity.PrincipalUserID())); principal != "" && h.accountDeleted(principal) {
+		h.revoke(c, nil)
+	}
 
 	go c.writePump()
 	go c.readPump()
@@ -584,6 +702,60 @@ func (h *Hub) NotifyPendingWork(runtimeID, kind string) {
 // when this best-effort notification is missed.
 func (h *Hub) NotifyRuntimeGone(runtimeID string) {
 	h.notifyRuntimeGone(runtimeID, "")
+}
+
+// DisconnectAccount closes every daemon connection on this node that acts
+// for userID. Account deletion revokes the credentials behind those
+// connections, but an open WebSocket keeps the identity it authenticated
+// with; closing it makes the daemon reconnect, which the revoked credential
+// cannot do.
+//
+// The server keeps this invariant: a connection of a deleted account is
+// closed without waiting for its next claim or heartbeat. The deletion is
+// recorded (account state) before its notice is published, and the notice
+// calls DisconnectAccount on every node that receives it. A connection
+// therefore either receives the notice or, if the notice was published
+// before the connection could receive it, finds the recorded state when it
+// re-checks at the moment it becomes reachable:
+//   - registration: HandleWebSocket re-checks right after register. This
+//     covers a single node, the sharded relay (its readers run from node
+//     start), and the dual relay (sharded primary).
+//   - legacy relay: the node only consumes scopes active on it, so each
+//     connection holds its account's user scope (PrincipalHold); when the
+//     consumer group starts receiving, RecheckAccount re-checks.
+func (h *Hub) DisconnectAccount(userID string) {
+	userID = strings.ToLower(strings.TrimSpace(userID))
+	if h == nil || userID == "" {
+		return
+	}
+	h.mu.RLock()
+	matched := make([]*client, 0)
+	for c := range h.clients {
+		if strings.ToLower(c.identity.PrincipalUserID()) == userID {
+			matched = append(matched, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range matched {
+		h.revoke(c, nil)
+	}
+	if len(matched) > 0 {
+		slog.Info("daemon websocket connections closed for deleted account", "user_id", userID, "connections", len(matched))
+	}
+}
+
+// revoke closes c because its credential no longer authorizes anything.
+// Nothing queued for it is written any more: the write pump drops the
+// backlog, writes final (when non-nil) as the only frame, then the close
+// frame. In-flight RPC handlers are cancelled. A frame the write pump had
+// already taken off the queue before revoke may still finish writing.
+func (h *Hub) revoke(c *client, final []byte) {
+	if final != nil {
+		c.finalFrame.Store(&final)
+	}
+	c.revoked.Store(true)
+	c.cancel()
+	h.unregister(c)
 }
 
 func (h *Hub) notifyTask(eventType, runtimeID, taskID, eventID string) {
@@ -956,6 +1128,12 @@ func (h *Hub) UserConnectionCount(userID string) int {
 }
 
 func (h *Hub) register(c *client) {
+	if hold := h.principalHold.Load(); hold != nil && hold.Retain != nil && hold.Release != nil {
+		if principal := strings.ToLower(strings.TrimSpace(c.identity.PrincipalUserID())); principal != "" {
+			hold.Retain(principal)
+			c.heldPrincipal, c.heldBy = principal, hold
+		}
+	}
 	h.mu.Lock()
 	h.clients[c] = true
 	c.runtimeMu.RLock()
@@ -1041,6 +1219,9 @@ func (h *Hub) unregister(c *client) {
 	c.sendMu.Unlock()
 	total := len(h.clients)
 	h.mu.Unlock()
+	if c.heldBy != nil {
+		c.heldBy.Release(c.heldPrincipal)
+	}
 
 	M.DisconnectsTotal.Add(1)
 	M.ActiveConnections.Add(-1)
@@ -1157,6 +1338,10 @@ func (c *client) handleRPCFrame(raw json.RawMessage) {
 		hctx = context.WithValue(hctx, rpcCompletionKey{}, completion)
 		defer completion.run()
 		status, body, err := handler(hctx, c.identity, req.Method, req.Body)
+		if errors.Is(err, ErrConnectionRevoked) {
+			c.hub.revoke(c, rpcResponseFrame(req.RequestID, status, body, ""))
+			return
+		}
 		if err != nil {
 			if status < 400 {
 				status = http.StatusInternalServerError
@@ -1168,7 +1353,9 @@ func (c *client) handleRPCFrame(raw json.RawMessage) {
 	}()
 }
 
-func (c *client) sendRPCResponse(requestID string, status int, body json.RawMessage, errMsg string) {
+// rpcResponseFrame builds a daemon:rpc_response frame, or nil when it cannot
+// be marshalled.
+func rpcResponseFrame(requestID string, status int, body json.RawMessage, errMsg string) []byte {
 	frame, err := json.Marshal(protocol.Message{
 		Type: protocol.EventDaemonRPCResponse,
 		Payload: mustMarshalRaw(protocol.RPCResponsePayload{
@@ -1180,6 +1367,14 @@ func (c *client) sendRPCResponse(requestID string, status int, body json.RawMess
 	})
 	if err != nil {
 		slog.Debug("daemon websocket rpc response marshal failed", "error", err)
+		return nil
+	}
+	return frame
+}
+
+func (c *client) sendRPCResponse(requestID string, status int, body json.RawMessage, errMsg string) {
+	frame := rpcResponseFrame(requestID, status, body, errMsg)
+	if frame == nil {
 		return
 	}
 	if !c.trySend(frame) {
@@ -1235,8 +1430,15 @@ func (c *client) writePump() {
 		case message, ok := <-c.send:
 			c.conn.SetWriteDeadline(time.Now().Add(writeWait))
 			if !ok {
+				if final := c.finalFrame.Load(); final != nil && c.revoked.Load() {
+					c.conn.WriteMessage(websocket.TextMessage, *final)
+				}
 				c.conn.WriteMessage(websocket.CloseMessage, []byte{})
 				return
+			}
+			if c.revoked.Load() {
+				// Revoked: drop the backlog; the channel is closed next.
+				continue
 			}
 			if err := c.conn.WriteMessage(websocket.TextMessage, message); err != nil {
 				slog.Debug("daemon websocket write error", "error", err, "daemon_id", c.identity.DaemonID)

@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/oklog/ulid/v2"
@@ -157,6 +158,11 @@ type RedisRelay struct {
 type scopeConsumer struct {
 	cancel context.CancelFunc
 	done   chan struct{}
+	// retiring asks the consumer to exit after its current read. A retired
+	// consumer still delivers what that read returns: Redis may hand a
+	// message to it while its replacement is starting, and cancelling the
+	// read would lose that message.
+	retiring atomic.Bool
 }
 
 // NewRedisRelay constructs a relay. The caller is responsible for invoking
@@ -247,13 +253,14 @@ func (r *RedisRelay) Start(ctx context.Context) {
 		M.RedisConnected.Store(true)
 	}
 
-	r.hub.SetSubscriptionCallbacks(
-		func(scopeType, scopeID string) { r.startConsumer(ctx, scopeType, scopeID) },
-		func(scopeType, scopeID string) { r.stopConsumer(scopeType, scopeID) },
-	)
+	// Both transitions reconcile against the hub's current state, so a stop
+	// that runs after a later start (a scope emptied and immediately taken
+	// again) cannot leave the active scope without a consumer.
+	reconcile := func(scopeType, scopeID string) { r.reconcileConsumer(ctx, scopeType, scopeID) }
+	r.hub.SetSubscriptionCallbacks(reconcile, reconcile)
 
 	for _, key := range r.hub.LocalScopes() {
-		r.startConsumer(ctx, key.Type, key.ID)
+		r.reconcileConsumer(ctx, key.Type, key.ID)
 	}
 
 	r.wg.Add(2)
@@ -325,6 +332,17 @@ func (r *RedisRelay) publishWithID(scopeType, scopeID, exclude string, frame []b
 	return nil
 }
 
+// reconcileConsumer runs a per-scope consumer exactly while the scope is
+// active on the hub. Decisions are serialized under r.mu and read the hub's
+// state at that moment, so callbacks arriving out of order converge.
+func (r *RedisRelay) reconcileConsumer(parent context.Context, scopeType, scopeID string) {
+	if r.hub.HasLocalSubscribers(scopeType, scopeID) {
+		r.startConsumer(parent, scopeType, scopeID)
+	} else {
+		r.retireConsumer(scopeType, scopeID)
+	}
+}
+
 // startConsumer kicks off a single per-scope XREADGROUP loop if not already
 // running.
 func (r *RedisRelay) startConsumer(parent context.Context, scopeType, scopeID string) {
@@ -344,6 +362,13 @@ func (r *RedisRelay) startConsumer(parent context.Context, scopeType, scopeID st
 		r.mu.Unlock()
 		return
 	}
+	// Re-read under r.mu: a concurrent reconcile may have seen the scope
+	// active and this one inactive, or the reverse; whichever runs last
+	// here decides from the current state.
+	if !r.hub.HasLocalSubscribers(scopeType, scopeID) {
+		r.mu.Unlock()
+		return
+	}
 	ctx, cancel := context.WithCancel(parent)
 	c := &scopeConsumer{cancel: cancel, done: make(chan struct{})}
 	r.consumers[key] = c
@@ -356,31 +381,40 @@ func (r *RedisRelay) startConsumer(parent context.Context, scopeType, scopeID st
 	}()
 }
 
-func (r *RedisRelay) stopConsumer(scopeType, scopeID string) {
+// retireConsumer retires the scope's consumer unless the scope is active
+// again by the time it runs.
+func (r *RedisRelay) retireConsumer(scopeType, scopeID string) {
 	key := sk(scopeType, scopeID)
 	r.mu.Lock()
 	c, ok := r.consumers[key]
+	if ok && r.hub.HasLocalSubscribers(scopeType, scopeID) {
+		ok = false // taken again since the callback fired
+	}
 	if ok {
 		delete(r.consumers, key)
+		c.retiring.Store(true)
 	}
 	r.mu.Unlock()
-	if !ok {
-		return
-	}
-	c.cancel()
 }
 
 func (r *RedisRelay) runConsumer(ctx context.Context, c *scopeConsumer, scopeType, scopeID string) {
 	defer close(c.done)
+	defer c.cancel()
 
 	stream := StreamKey(scopeType, scopeID)
 	group := "node:" + r.nodeID
-	consumerName := r.nodeID
+	// Per instance: a retired consumer may still be finishing its last read
+	// while its replacement runs, and each removes only itself on exit.
+	consumerName := r.nodeID + ":" + ulid.Make().String()
 
 	// MKSTREAM ensures the stream exists. Ignore BUSYGROUP.
 	createCtx, createCancel := context.WithTimeout(ctx, 2*time.Second)
 	if err := r.ensureConsumerGroup(createCtx, stream, group, "$"); err != nil {
 		slog.Warn("realtime/redis: XGROUP CREATE failed", "error", err, "scope", scopeType, "scope_id", scopeID)
+	} else {
+		// From here on this node receives every message published to the
+		// scope (a group that already existed resumes where it left off).
+		r.hub.notifyScopeReady(scopeType, scopeID)
 	}
 	if r.retention.StreamTTLEnabled {
 		if err := r.ttl.refreshIfDue(createCtx, r.writeRDB, stream); err != nil {
@@ -395,7 +429,7 @@ func (r *RedisRelay) runConsumer(ctx context.Context, c *scopeConsumer, scopeTyp
 	regCancel()
 
 	for {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || c.retiring.Load() {
 			break
 		}
 		readCtx, readCancel := context.WithTimeout(ctx, 6*time.Second)
@@ -421,6 +455,7 @@ func (r *RedisRelay) runConsumer(ctx context.Context, c *scopeConsumer, scopeTyp
 				repairCancel()
 				if repairErr == nil {
 					M.RedisRelayStreamMissingTotal.Add(1)
+					r.hub.notifyScopeReady(scopeType, scopeID)
 					continue
 				}
 				r.recordRetentionError("consumer group recovery failed", repairErr, "stream", stream)

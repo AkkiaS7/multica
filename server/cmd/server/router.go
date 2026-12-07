@@ -463,6 +463,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	if daemonHub == nil {
 		daemonHub = daemonws.NewHub()
 	}
+	wireDaemonAccountRevocation(hub, daemonHub)
 
 	// Initialize storage with S3 as primary, fallback to local
 	var store storage.Storage
@@ -3451,4 +3452,39 @@ func wecomMetricsOrNil(m *obsmetrics.WecomMetrics) wecom.Metrics {
 		return nil
 	}
 	return m
+}
+
+// wireDaemonAccountRevocation closes a deleted account's daemon WebSockets on
+// every node along with its realtime connections: the deletion revokes the
+// account's credentials, but an open WebSocket keeps the identity it
+// connected with. The deletion notice travels the account's user scope, and
+// the legacy relay only consumes scopes active on a node, so each daemon
+// connection holds its account's user scope active on the realtime hub.
+// The invariant and the paths that keep it per relay mode are documented on
+// daemonws.Hub.DisconnectAccount.
+func wireDaemonAccountRevocation(hub *realtime.Hub, daemonHub *daemonws.Hub) {
+	if hub == nil || daemonHub == nil {
+		return
+	}
+	daemonHub.SetPrincipalHold(&daemonws.PrincipalHold{
+		Retain:  func(userID string) { hub.RetainScope(realtime.ScopeUser, userID) },
+		Release: func(userID string) { hub.ReleaseScope(realtime.ScopeUser, userID) },
+	})
+	hub.SetAccountDeletedHook(daemonHub.DisconnectAccount)
+	// A deletion whose notice was published before this node could receive
+	// it (before a connection registered, or before the legacy relay's
+	// consumer for the account existed) is caught by checking the recorded
+	// account state at those two points.
+	daemonHub.SetAccountRevokedCheck(func(ctx context.Context, userID string) (bool, error) {
+		err := auth.CheckAccountNotDeleted(ctx, userID)
+		if errors.Is(err, auth.ErrAccountDeleted) {
+			return true, nil
+		}
+		return false, err
+	})
+	hub.SetScopeReadyHook(func(scopeType, scopeID string) {
+		if scopeType == realtime.ScopeUser {
+			daemonHub.RecheckAccount(scopeID)
+		}
+	})
 }
