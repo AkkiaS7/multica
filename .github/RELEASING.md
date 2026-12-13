@@ -8,6 +8,12 @@
 和 arm64 runner 构建 backend、web、collab，并将多架构镜像推送到 GHCR。
 发布完成后逐个回读镜像 tag、digest 和平台。
 
+通过验证后，GoReleaser 同时构建 Linux、macOS、Windows 的 amd64 和 arm64
+CLI 包。CLI 默认从 fork 的 GitHub Release 更新。三个镜像清单均发布成功后，
+发布 job 把六个 CLI 包和 `checksums.txt` 上传到同 tag 的草稿，下载回读并
+校验 SHA-256，再转为正式 Release 并设为 latest。失败后可重跑原 workflow
+继续未发布的草稿。已发布的资产保持原样，修复时递增 tag 的 `selfhost.N`。
+
 CI and release jobs require Go `~1.27.4`: at least 1.27.4, while accepting
 newer 1.27 patches. This security floor is independent of the development
 minimum in `server/go.mod`. A plain `1.27.x` can resolve to an older patch
