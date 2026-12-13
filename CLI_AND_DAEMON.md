@@ -49,6 +49,19 @@ The metadata mirror must serve `/repos/multica-ai/multica/releases/latest` and
 `/<tag>/<asset-name>` and preserve the published `checksums.txt` contents.
 When these variables are unset, the GitHub defaults remain unchanged.
 
+Builds can also be linked against a different GitHub repository's Releases,
+for example a fork that publishes its own CLI artifacts:
+
+```bash
+go build -ldflags "-X github.com/multica-ai/multica/server/internal/cli.releaseRepository=<owner>/<name>" ./cmd/multica
+```
+
+Both the latest-release and tag lookups then use `/repos/<owner>/<name>/...`,
+and the mirror paths above change accordingly. Such builds also recognize fork
+release versions of the form `X.Y.Z-selfhost.N`: the upstream `X.Y.Z` is
+compared first and `N` breaks ties numerically. Official builds keep accepting
+only `X.Y.Z`.
+
 ## Quick Start
 
 ```bash
