@@ -1,0 +1,45 @@
+version: 2
+
+project_name: multica
+
+builds:
+  - id: multica
+    main: ./cmd/multica
+    dir: server
+    binary: multica
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+      - -X main.commit={{.ShortCommit}}
+      - -X main.buildCommit={{.FullCommit}}
+      - -X main.date={{.Date}}
+      - -X github.com/multica-ai/multica/server/internal/cli.releaseRepository=AkkiaS7/multica
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: versioned
+    files:
+      - LICENSE*
+      - README*
+      - NOTICE
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}-cli-{{ .Version }}-{{ .Os }}-{{ .Arch }}"
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true

@@ -125,6 +125,7 @@
   ],
   "scripts": [
     ".goreleaser.yml",
+    ".goreleaser.selfhost.yml",
     ".github/workflows/release.yml",
     ".github/workflows/fork-images.yml",
     "scripts/promote-release.mjs",

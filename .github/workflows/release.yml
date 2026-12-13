@@ -66,6 +66,101 @@ jobs:
         if: ${{ vars.ALLOW_VULN_BYPASS_FOR_TAG == github.ref_name }}
         run: echo "::warning::govulncheck was explicitly skipped for ${GITHUB_REF_NAME}; see .github/RELEASING.md"
 
+  cli-build:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "~1.27.4"
+          check-latest: true
+          cache-dependency-path: server/go.sum
+
+      - name: Build CLI archives and checksums
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: v2.20.6
+          args: release --config .goreleaser.selfhost.yml --clean --skip=publish
+
+      - name: Upload CLI archives and checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: cli-release-assets
+          path: |
+            dist/multica-cli-*.tar.gz
+            dist/multica-cli-*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+          overwrite: true
+
+  cli-publish:
+    needs: [verify, cli-build, docker-backend-merge, docker-web-merge, docker-collab-merge]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download CLI archives and checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: cli-release-assets
+          path: cli-assets
+
+      - name: Verify and publish the GitHub Release
+        working-directory: cli-assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.verify.outputs.tag_name }}
+        run: |
+          version=${TAG#v}
+          archives=()
+          for os in darwin linux windows; do
+            extension=tar.gz
+            if [[ "$os" == windows ]]; then
+              extension=zip
+            fi
+            for arch in amd64 arm64; do
+              archives+=("multica-cli-$version-$os-$arch.$extension")
+            done
+          done
+          assets=(checksums.txt "${archives[@]}")
+          diff -u <(printf '%s\n' "${archives[@]}" | LC_ALL=C sort) \
+            <(awk '{ print $2 }' checksums.txt | LC_ALL=C sort)
+          sha256sum --check --strict checksums.txt
+
+          # Listing releases includes drafts. Fail on lookup errors and keep
+          # published releases untouched on a same-tag rerun.
+          state=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .draft")
+          case "$state" in
+            "") gh release create "$TAG" --verify-tag --draft --title "$TAG" --notes "" ;;
+            true|false) ;;
+            *) echo "::error::Multiple releases found for $TAG"; exit 1 ;;
+          esac
+          if [[ "$state" != false ]]; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          fi
+
+          downloaded=$(mktemp -d)
+          gh release download "$TAG" --pattern '*' --dir "$downloaded"
+          diff -u <(printf '%s\n' "${assets[@]}" | LC_ALL=C sort) \
+            <(find "$downloaded" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+          if [[ "$state" != false ]]; then
+            cmp checksums.txt "$downloaded/checksums.txt"
+          fi
+          (cd "$downloaded" && sha256sum --check --strict checksums.txt)
+          if [[ "$state" != false ]]; then
+            gh release edit "$TAG" --draft=false --prerelease=false --latest
+          fi
+
   # Multi-arch images are built natively per platform on dedicated runners
   # (amd64 on ubuntu-latest, arm64 on ubuntu-24.04-arm) and merged into a
   # manifest list. This avoids QEMU emulation, which was making the Next.js
