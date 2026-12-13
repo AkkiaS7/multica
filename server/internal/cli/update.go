@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -32,6 +33,53 @@ import (
 const ChecksumManifestName = "checksums.txt"
 
 const defaultReleaseAPIBaseURL = "https://api.github.com"
+
+// defaultReleaseRepository is the GitHub repository that publishes the
+// official CLI releases.
+const defaultReleaseRepository = "multica-ai/multica"
+
+// releaseRepository is the "<owner>/<name>" GitHub repository whose Releases
+// feed `multica update` and the daemon's auto-update. Fork builds override it
+// at link time, for example:
+//
+//	-ldflags "-X github.com/multica-ai/multica/server/internal/cli.releaseRepository=<owner>/<name>"
+//
+// A build pointed at any repository other than defaultReleaseRepository is a
+// fork release channel, which additionally recognizes "X.Y.Z-selfhost.N"
+// versions (see parseReleaseVersion).
+var releaseRepository = defaultReleaseRepository
+
+var releaseRepositoryOwnerPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+var releaseRepositoryNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
+// ReleaseRepository returns the validated "<owner>/<name>" repository this
+// build updates from. A malformed link-time value fails closed with an error
+// instead of silently falling back to another source.
+func ReleaseRepository() (string, error) {
+	repo := strings.TrimSpace(releaseRepository)
+	owner, name, ok := strings.Cut(repo, "/")
+	if !ok || !releaseRepositoryOwnerPattern.MatchString(owner) ||
+		!releaseRepositoryNamePattern.MatchString(name) || name == "." || name == ".." {
+		return "", fmt.Errorf("invalid release repository %q (want <owner>/<name>)", releaseRepository)
+	}
+	return owner + "/" + name, nil
+}
+
+// isForkReleaseChannel reports whether this build updates from a repository
+// other than the official one. GitHub repository names are case-insensitive.
+func isForkReleaseChannel() bool {
+	return !strings.EqualFold(strings.TrimSpace(releaseRepository), defaultReleaseRepository)
+}
+
+// releasesAPIURL builds "<api base>/repos/<owner>/<name>/releases/<suffix>"
+// for the configured release repository.
+func releasesAPIURL(suffix string) (string, error) {
+	repo, err := ReleaseRepository()
+	if err != nil {
+		return "", err
+	}
+	return releaseAPIBaseURL() + "/repos/" + repo + "/releases/" + suffix, nil
+}
 
 // MULTICA_RELEASE_API_BASE_URL points at a GitHub Releases API-compatible
 // mirror. MULTICA_RELEASE_DOWNLOAD_BASE_URL points at an artifact mirror
@@ -71,33 +119,18 @@ type GitHubRelease struct {
 // (e.g. "0.1.13", "v0.1.13") rather than a dev build (e.g. an empty version
 // or a `git describe`–style "v0.2.15-235-gdaf0e935"). The auto-update poller
 // uses this to skip self-update for source builds, where downgrading to a
-// public release would clobber unreleased changes.
+// public release would clobber unreleased changes. Fork release channels
+// also accept "X.Y.Z-selfhost.N" (see parseReleaseVersion).
 func IsReleaseVersion(v string) bool {
-	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
-	if s == "" {
-		return false
-	}
-	parts := strings.Split(s, ".")
-	if len(parts) != 3 {
-		return false
-	}
-	for _, p := range parts {
-		if p == "" {
-			return false
-		}
-		for _, r := range p {
-			if r < '0' || r > '9' {
-				return false
-			}
-		}
-	}
-	return true
+	_, ok := parseReleaseVersion(v)
+	return ok
 }
 
 // IsNewerVersion reports whether latest is strictly newer than current. Both
-// arguments may carry an optional "v" prefix; non-numeric tails are ignored
-// (a 4th component, pre-release tag, etc.). Returns false if either side
-// cannot be parsed — the caller treats that as "stay on current".
+// arguments may carry an optional "v" prefix. Returns false if either side
+// cannot be parsed — the caller treats that as "stay on current". On a fork
+// release channel the upstream X.Y.Z base is compared first and the selfhost
+// sequence number N breaks ties numerically (a plain X.Y.Z counts as N = 0).
 func IsNewerVersion(latest, current string) bool {
 	l, ok := parseReleaseVersion(latest)
 	if !ok {
@@ -107,7 +140,7 @@ func IsNewerVersion(latest, current string) bool {
 	if !ok {
 		return false
 	}
-	for i := 0; i < 3; i++ {
+	for i := range l {
 		if l[i] != c[i] {
 			return l[i] > c[i]
 		}
@@ -115,39 +148,69 @@ func IsNewerVersion(latest, current string) bool {
 	return false
 }
 
-// parseReleaseVersion extracts the three numeric components of v. Returns
-// (parts, true) on success; (_, false) when v is missing, malformed, or
-// carries any non-numeric tail (a dev-describe suffix, a 4th component, a
-// pre-release tag, etc.). The strict shape is intentional: this is the only
-// parser used by IsNewerVersion, and the autoUpdateLoop must never silently
-// downgrade a developer build to a public release just because the
-// dev-describe patch happened to look numeric after trimming.
-func parseReleaseVersion(v string) ([3]int, bool) {
+// selfhostVersionSuffix separates the upstream base version from the fork's
+// release sequence number in fork tags such as "v0.15.0-selfhost.2".
+const selfhostVersionSuffix = "-selfhost."
+
+// parseReleaseVersion extracts the numeric components of v as
+// [major, minor, patch, selfhost]. Returns (parts, true) on success;
+// (_, false) when v is missing, malformed, or carries any other tail (a
+// dev-describe suffix, a 4th component, a pre-release tag, etc.). The strict
+// shape is intentional: this is the only parser used by IsNewerVersion, and
+// the autoUpdateLoop must never silently downgrade a developer build to a
+// public release just because the dev-describe patch happened to look
+// numeric after trimming.
+//
+// The "-selfhost.N" suffix (N a positive integer without leading zeros) is
+// accepted only on a fork release channel; the official channel keeps the
+// plain X.Y.Z rule. Anything after N — including a `git describe` tail such
+// as "-selfhost.2-3-gabc1234" — is rejected.
+func parseReleaseVersion(v string) ([4]int, bool) {
 	s := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(v), "v"))
 	if s == "" {
-		return [3]int{}, false
+		return [4]int{}, false
+	}
+	var out [4]int
+	if base, seq, found := strings.Cut(s, selfhostVersionSuffix); found {
+		if !isForkReleaseChannel() {
+			return [4]int{}, false
+		}
+		n, ok := parseVersionNumber(seq)
+		if !ok || n == 0 || (len(seq) > 1 && seq[0] == '0') {
+			return [4]int{}, false
+		}
+		out[3] = n
+		s = base
 	}
 	parts := strings.Split(s, ".")
 	if len(parts) != 3 {
-		return [3]int{}, false
+		return [4]int{}, false
 	}
-	var out [3]int
 	for i, p := range parts {
-		if p == "" {
-			return [3]int{}, false
-		}
-		for _, r := range p {
-			if r < '0' || r > '9' {
-				return [3]int{}, false
-			}
-		}
-		n, err := strconv.Atoi(p)
-		if err != nil {
-			return [3]int{}, false
+		n, ok := parseVersionNumber(p)
+		if !ok {
+			return [4]int{}, false
 		}
 		out[i] = n
 	}
 	return out, true
+}
+
+// parseVersionNumber parses a non-empty run of ASCII digits.
+func parseVersionNumber(p string) (int, bool) {
+	if p == "" {
+		return 0, false
+	}
+	for _, r := range p {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+	}
+	n, err := strconv.Atoi(p)
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 type GitHubReleaseAsset struct {
@@ -253,8 +316,12 @@ func verifyAssetSHA256(data []byte, expectedHex, assetName string) error {
 }
 
 func fetchReleaseByTag(tag string) (*GitHubRelease, error) {
+	endpoint, err := releasesAPIURL("tags/" + url.PathEscape(tag))
+	if err != nil {
+		return nil, err
+	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: DefaultTransport()}
-	req, err := http.NewRequest(http.MethodGet, releaseAPIBaseURL()+"/repos/multica-ai/multica/releases/tags/"+url.PathEscape(tag), nil)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -277,10 +344,15 @@ func fetchReleaseByTag(tag string) (*GitHubRelease, error) {
 	return &release, nil
 }
 
-// FetchLatestRelease fetches the latest release tag from the multica GitHub repo.
+// FetchLatestRelease fetches the latest release from the configured release
+// repository (see releaseRepository).
 func FetchLatestRelease() (*GitHubRelease, error) {
+	endpoint, err := releasesAPIURL("latest")
+	if err != nil {
+		return nil, err
+	}
 	client := &http.Client{Timeout: 10 * time.Second, Transport: DefaultTransport()}
-	req, err := http.NewRequest(http.MethodGet, releaseAPIBaseURL()+"/repos/multica-ai/multica/releases/latest", nil)
+	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
