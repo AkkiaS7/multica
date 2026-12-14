@@ -808,6 +808,7 @@ type Comment struct {
 	PinnedByID         pgtype.UUID        `json:"pinned_by_id"`
 	ActorSource        pgtype.Text        `json:"actor_source"`
 	ActorSourceLabel   pgtype.Text        `json:"actor_source_label"`
+	IsRunFallback      bool               `json:"is_run_fallback"`
 }
 
 type CommentIdempotencyReceipt struct {

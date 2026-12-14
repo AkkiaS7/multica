@@ -1587,6 +1587,10 @@ type commentTriggerComputeOptions struct {
 	// by the originator, not the immediate agent principal. Members are their
 	// own originator so this may be empty for member-authored triggers.
 	OriginatorUserID string
+	// IsRunFallback marks a comment the server synthesized from a completed
+	// run's final output. It routes like the run's own reply without mentions:
+	// mentions quoted in a report start nothing.
+	IsRunFallback bool
 	// handoffPlan collects the squad handoffs this comment records once its
 	// routing is enqueued. Nil for previews, which must not record anything.
 	handoffPlan *squadHandoffPlan
@@ -2160,6 +2164,7 @@ func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, co
 		ExcludeTriggerCommentID: comment.ID,
 		AuthoringTaskID:         comment.SourceTaskID,
 		OriginatorUserID:        originatorUserID,
+		IsRunFallback:           comment.IsRunFallback,
 		handoffPlan:             handoffPlan,
 	})
 	triggers = filterSuppressedCommentAgentTriggers(triggers, suppressAgentIDs)
@@ -2182,6 +2187,7 @@ func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, co
 			ExcludeTriggerCommentID: comment.ID,
 			AuthoringTaskID:         comment.SourceTaskID,
 			OriginatorUserID:        originatorUserID,
+			IsRunFallback:           comment.IsRunFallback,
 			handoffPlan:             handoffPlan,
 		}) {
 			if _, tried := enqueued[uuidToString(trigger.Agent.ID)]; !tried {
@@ -2903,8 +2909,8 @@ func (h *Handler) computeCommentAgentTriggers(ctx context.Context, issue db.Issu
 	// here, so an unrelated unattributed run cannot borrow a stranger autopilot
 	// creator's authority by commenting on that autopilot's issue.
 
-	mentions := util.ParseMentions(content)
-	handoffAuthor := h.directSquadHandoffAuthor(ctx, issue, actorType, actorID, opts.AuthoringTaskID)
+	mentions := runCommentMentions(content, opts)
+	handoffAuthor := h.commentHandoffAuthor(ctx, issue, actorType, actorID, opts)
 	if opts.handoffPlan != nil {
 		opts.handoffPlan.author = handoffAuthor
 	}
@@ -2993,7 +2999,9 @@ func (h *Handler) routeAgentCommentFallback(ctx context.Context, issue db.Issue,
 	}
 	if issue.AssigneeType.Valid && issue.AssigneeType.String == "squad" {
 		if trigger, ok := h.routeAssignedSquadLeaderFallback(ctx, issue, actorType, actorID, opts); ok {
-			trigger.NonLeaderAgentReply = actorType == "agent" && actorID != uuidToString(trigger.Agent.ID)
+			// A run report the leader agent wrote reaches this point only from
+			// its worker run (see routeAssignedSquadLeaderFallback).
+			trigger.NonLeaderAgentReply = actorType == "agent" && (actorID != uuidToString(trigger.Agent.ID) || opts.IsRunFallback)
 			if memberHandoff {
 				opts.handoffPlan.add(squadHandoffRecord{kind: squadHandoffKindLeader, toType: "agent", toID: trigger.Agent.ID, agentID: trigger.Agent.ID})
 			}
@@ -3017,9 +3025,9 @@ func (h *Handler) agentCommentFallbackTriggers(ctx context.Context, issue db.Iss
 	if !opts.ThreadCommentID.Valid && parentComment != nil {
 		opts.ThreadCommentID = parentComment.ID
 	}
-	handoffAuthor := h.directSquadHandoffAuthor(ctx, issue, actorType, actorID, opts.AuthoringTaskID)
+	handoffAuthor := h.commentHandoffAuthor(ctx, issue, actorType, actorID, opts)
 	memberHandoff := handoffAuthor != nil && !handoffAuthor.isLeader
-	return h.routeAgentCommentFallback(ctx, issue, parentComment, util.ParseMentions(content), actorType, actorID, memberHandoff, opts)
+	return h.routeAgentCommentFallback(ctx, issue, parentComment, runCommentMentions(content, opts), actorType, actorID, memberHandoff, opts)
 }
 
 // mentionTargetsAllRefused reports whether every explicit mention was refused
@@ -3383,9 +3391,16 @@ func (h *Handler) routeAssignedSquadLeaderFallback(ctx context.Context, issue db
 	if err != nil {
 		return commentAgentTrigger{}, false
 	}
-	if authorType == "agent" && authorID == uuidToString(squad.LeaderID) &&
-		h.shouldSuppressSquadLeaderSelfTrigger(ctx, issue.ID, squad.LeaderID, squad.ID) {
-		return commentAgentTrigger{}, false
+	if authorType == "agent" && authorID == uuidToString(squad.LeaderID) {
+		// A run's synthesized report carries its exact run, so judge that
+		// run's role instead of the agent's latest task.
+		if opts.IsRunFallback {
+			if !h.isSquadWorkerTask(ctx, issue.ID, squad, opts.AuthoringTaskID) {
+				return commentAgentTrigger{}, false
+			}
+		} else if h.shouldSuppressSquadLeaderSelfTrigger(ctx, issue.ID, squad.LeaderID, squad.ID) {
+			return commentAgentTrigger{}, false
+		}
 	}
 	agent, err := h.Queries.GetAgentInWorkspace(ctx, db.GetAgentInWorkspaceParams{
 		ID:          squad.LeaderID,
@@ -4488,6 +4503,7 @@ func (h *Handler) retriggerCancelledTaskSurvivors(ctx context.Context, issue db.
 			ExcludeTriggerCommentID: comment.ID,
 			AuthoringTaskID:         comment.SourceTaskID,
 			OriginatorUserID:        originatorUserID,
+			IsRunFallback:           comment.IsRunFallback,
 		})
 		targets := targetsByComment[uuidToString(comment.ID)]
 		scoped := make([]commentAgentTrigger, 0, len(targets))
@@ -4502,6 +4518,7 @@ func (h *Handler) retriggerCancelledTaskSurvivors(ctx context.Context, issue db.
 					ExcludeTriggerCommentID: comment.ID,
 					AuthoringTaskID:         comment.SourceTaskID,
 					OriginatorUserID:        originatorUserID,
+					IsRunFallback:           comment.IsRunFallback,
 				}, agentID)...)
 			}
 		}
