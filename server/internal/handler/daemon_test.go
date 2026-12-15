@@ -791,6 +791,45 @@ func TestDaemonRegister_WithDaemonToken(t *testing.T) {
 	testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE id = $1`, runtimeID)
 }
 
+// The web UI checks the daemon's own release channel for CLI updates, so the
+// repository the daemon reports must reach the runtime metadata.
+func TestDaemonRegister_RecordsReleaseRepository(t *testing.T) {
+	if testHandler == nil {
+		t.Skip("database not available")
+	}
+
+	req := newDaemonTokenRequest("POST", "/api/daemon/register", map[string]any{
+		"workspace_id":       testWorkspaceID,
+		"daemon_id":          "test-daemon-release-repo",
+		"device_name":        "test-device",
+		"cli_version":        "v0.15.0-selfhost.2",
+		"release_repository": "example-owner/multica",
+		"runtimes": []map[string]any{
+			{"name": "test-runtime", "type": "claude", "version": "1.0.0", "status": "online"},
+		},
+	}, testWorkspaceID, "test-daemon-release-repo")
+	testutil.Call(t, testHandler.DaemonRegister, req).Want(http.StatusOK)
+	t.Cleanup(func() {
+		testPool.Exec(context.Background(), `DELETE FROM agent_runtime WHERE workspace_id = $1 AND daemon_id = $2`, testWorkspaceID, "test-daemon-release-repo")
+	})
+
+	var metadata []byte
+	dbfx.QueryRow(t, `
+		SELECT metadata FROM agent_runtime
+		WHERE workspace_id = $1 AND daemon_id = $2
+	`, testWorkspaceID, "test-daemon-release-repo").Scan(&metadata)
+	var meta map[string]any
+	if err := json.Unmarshal(metadata, &meta); err != nil {
+		t.Fatalf("unmarshal metadata: %v", err)
+	}
+	if got, want := meta["release_repository"], "example-owner/multica"; got != want {
+		t.Fatalf("release_repository = %#v, want %q", got, want)
+	}
+	if got, want := meta["cli_version"], "v0.15.0-selfhost.2"; got != want {
+		t.Fatalf("cli_version = %#v, want %q", got, want)
+	}
+}
+
 func TestDaemonRegister_RecordsRuntimeProfileRegistrationFailure(t *testing.T) {
 	if testHandler == nil {
 		t.Skip("database not available")

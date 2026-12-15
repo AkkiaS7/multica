@@ -62,6 +62,12 @@ release versions of the form `X.Y.Z-selfhost.N`: the upstream `X.Y.Z` is
 compared first and `N` breaks ties numerically. Official builds keep accepting
 only `X.Y.Z`.
 
+The daemon reports its release repository when it registers, and the CLI
+update control on the Runtimes page checks that repository's latest release
+with the same version rules. A daemon that does not report a repository is
+treated as official, unless its version is `X.Y.Z-selfhost.N`; then the page
+shows the version without an update check.
+
 ## Quick Start
 
 ```bash

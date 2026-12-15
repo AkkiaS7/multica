@@ -73,6 +73,7 @@ export function MachineCliSection({
     <UpdateSection
       runtimeId={updateRuntime?.id ?? null}
       currentVersion={machine.cliVersion}
+      releaseRepository={machine.releaseRepository}
       isOnline={updateRuntime?.status === "online"}
       launchedBy={machine.launchedBy}
     />

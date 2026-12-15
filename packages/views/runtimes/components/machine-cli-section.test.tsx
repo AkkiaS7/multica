@@ -55,6 +55,7 @@ function machine(runtimes: AgentRuntime[]): RuntimeMachine {
     deviceSummary: null,
     deviceInfo: "dev.local",
     cliVersion: "0.3.17",
+    releaseRepository: "example-owner/multica",
     launchedBy: launchedBy ?? null,
     mode: "local",
     section: "remote",
@@ -98,6 +99,7 @@ describe("MachineCliSection", () => {
     expect(mockUpdateSection).toHaveBeenCalledWith({
       runtimeId: "online-owned",
       currentVersion: "0.3.17",
+      releaseRepository: "example-owner/multica",
       isOnline: true,
       launchedBy: "desktop",
     });
@@ -128,6 +130,7 @@ describe("MachineCliSection", () => {
     expect(mockUpdateSection).toHaveBeenCalledWith({
       runtimeId: null,
       currentVersion: "0.3.17",
+      releaseRepository: "example-owner/multica",
       isOnline: false,
       launchedBy: null,
     });
@@ -158,6 +161,7 @@ describe("MachineCliSection", () => {
     expect(mockUpdateSection).toHaveBeenCalledWith({
       runtimeId: "online-other-user",
       currentVersion: "0.3.17",
+      releaseRepository: "example-owner/multica",
       isOnline: true,
       launchedBy: null,
     });
@@ -184,6 +188,7 @@ describe("MachineCliSection", () => {
     expect(mockUpdateSection).toHaveBeenCalledWith({
       runtimeId: null,
       currentVersion: "0.3.17",
+      releaseRepository: "example-owner/multica",
       isOnline: false,
       launchedBy: null,
     });
@@ -212,6 +217,7 @@ describe("MachineCliSection", () => {
     expect(mockUpdateSection).toHaveBeenCalledWith({
       runtimeId: null,
       currentVersion: "0.3.17",
+      releaseRepository: "example-owner/multica",
       isOnline: false,
       launchedBy: "desktop",
     });

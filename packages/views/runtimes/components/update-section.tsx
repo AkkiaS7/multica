@@ -13,49 +13,110 @@ import { api, ApiError } from "@multica/core/api";
 import type { RuntimeUpdate, RuntimeUpdateStatus } from "@multica/core/types";
 import { useT } from "../../i18n";
 
-const GITHUB_RELEASES_URL =
-  "https://api.github.com/repos/multica-ai/multica/releases/latest";
+const OFFICIAL_RELEASE_REPOSITORY = "multica-ai/multica";
+const RELEASE_REPOSITORY_OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+const RELEASE_REPOSITORY_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+const SELFHOST_VERSION_SUFFIX = "-selfhost.";
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
-let cachedLatestVersion: string | null = null;
-let cachedAt = 0;
+/** The GitHub repository whose Releases a daemon updates from. */
+interface ReleaseChannel {
+  repository: string;
+  /** A repository other than the official one, which also ships "X.Y.Z-selfhost.N". */
+  fork: boolean;
+}
 
-async function fetchLatestVersion(): Promise<string | null> {
-  if (cachedLatestVersion && Date.now() - cachedAt < CACHE_TTL_MS) {
-    return cachedLatestVersion;
+/**
+ * The release channel a daemon updates from, or null when it is unknown.
+ *
+ * The daemon reports the repository it was built to update from (see
+ * `ReleaseRepository` in server/internal/cli/update.go); a malformed value is
+ * unknown rather than a reason to query some other repository. A daemon that
+ * reports none predates the field and is on the official channel — unless its
+ * version carries the fork-only "-selfhost.N" suffix, which only a fork build
+ * can report, so its repository is unknown.
+ */
+function releaseChannel(
+  repository: string | null | undefined,
+  currentVersion: string | null,
+): ReleaseChannel | null {
+  const repo = repository?.trim() ?? "";
+  if (!repo) {
+    if (currentVersion?.includes(SELFHOST_VERSION_SUFFIX)) return null;
+    return { repository: OFFICIAL_RELEASE_REPOSITORY, fork: false };
+  }
+  const [owner = "", name = "", ...rest] = repo.split("/");
+  if (
+    rest.length > 0 ||
+    !RELEASE_REPOSITORY_OWNER.test(owner) ||
+    !RELEASE_REPOSITORY_NAME.test(name) ||
+    name === "." ||
+    name === ".."
+  ) {
+    return null;
+  }
+  return {
+    repository: `${owner}/${name}`,
+    fork: repo.toLowerCase() !== OFFICIAL_RELEASE_REPOSITORY,
+  };
+}
+
+const latestVersionCache = new Map<string, { version: string; at: number }>();
+
+async function fetchLatestVersion(repository: string): Promise<string | null> {
+  // GitHub repository names are case-insensitive.
+  const key = repository.toLowerCase();
+  const cached = latestVersionCache.get(key);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS) {
+    return cached.version;
   }
   try {
-    const resp = await fetch(GITHUB_RELEASES_URL, {
-      headers: { Accept: "application/vnd.github+json" },
-    });
+    const resp = await fetch(
+      `https://api.github.com/repos/${repository}/releases/latest`,
+      { headers: { Accept: "application/vnd.github+json" } },
+    );
     if (!resp.ok) return null;
     const data = await resp.json();
-    cachedLatestVersion = data.tag_name ?? null;
-    cachedAt = Date.now();
-    return cachedLatestVersion;
+    const version = typeof data.tag_name === "string" ? data.tag_name : null;
+    if (version) latestVersionCache.set(key, { version, at: Date.now() });
+    return version;
   } catch {
     return null;
   }
 }
 
 /**
- * Parses a released CLI version ("v0.4.17" / "0.4.17") into comparable parts,
- * or null when the string is not a release version.
+ * Parses a released CLI version ("v0.4.17" / "0.4.17") into comparable parts
+ * [major, minor, patch, selfhost], or null when the string is not a release
+ * version.
  *
  * A daemon built from source reports a `git describe` string
  * ("v0.4.17-12-gabc1234") or the ldflags default ("dev"), and neither can be
- * ordered against a release tag. This mirrors `IsReleaseVersion` in
+ * ordered against a release tag. A fork channel also ships "X.Y.Z-selfhost.N"
+ * (N a positive integer without leading zeros); a plain X.Y.Z counts as N = 0,
+ * and anything after N is rejected. This mirrors `parseReleaseVersion` in
  * server/internal/cli/update.go, which is how the daemon's own auto-update
  * loop decides the same question.
  */
-function parseReleaseVersion(v: string): number[] | null {
-  const parts = v.trim().replace(/^v/, "").split(".");
+function parseReleaseVersion(v: string, fork: boolean): number[] | null {
+  let s = v.trim().replace(/^v/, "").trim();
+  let selfhost = 0;
+  const suffixAt = s.indexOf(SELFHOST_VERSION_SUFFIX);
+  if (suffixAt >= 0) {
+    if (!fork) return null;
+    const seq = s.slice(suffixAt + SELFHOST_VERSION_SUFFIX.length);
+    if (!/^[1-9]\d*$/.test(seq)) return null;
+    selfhost = Number(seq);
+    s = s.slice(0, suffixAt);
+  }
+  const parts = s.split(".");
   if (parts.length !== 3) return null;
   const parsed: number[] = [];
   for (const part of parts) {
     if (!/^\d+$/.test(part)) return null;
     parsed.push(Number(part));
   }
+  parsed.push(selfhost);
   return parsed;
 }
 
@@ -69,9 +130,9 @@ function parseReleaseVersion(v: string): number[] | null {
  * operator to replace a locally built binary on the strength of a claim we
  * could not make.
  */
-function isNewer(latest: string, current: string): boolean {
-  const l = parseReleaseVersion(latest);
-  const c = parseReleaseVersion(current);
+function isNewer(latest: string, current: string, fork: boolean): boolean {
+  const l = parseReleaseVersion(latest, fork);
+  const c = parseReleaseVersion(current, fork);
   if (!l || !c) return false;
   for (const [i, lv] of l.entries()) {
     const cv = c[i] ?? 0;
@@ -111,9 +172,13 @@ function neutralFailure(update: RuntimeUpdate): Note | null {
   return null;
 }
 
+/**
+ * Exact version equality. The selfhost suffix is accepted on any channel: an
+ * exact match is safe to recognize even where it cannot be ordered.
+ */
 function sameReleaseVersion(a: string, b: string): boolean {
-  const pa = parseReleaseVersion(a);
-  const pb = parseReleaseVersion(b);
+  const pa = parseReleaseVersion(a, true);
+  const pb = parseReleaseVersion(b, true);
   return !!pa && !!pb && pa.every((part, i) => part === pb[i]);
 }
 
@@ -121,6 +186,11 @@ interface UpdateSectionProps {
   /** Null for a read-only viewer who cannot use a runtime as the command channel. */
   runtimeId: string | null;
   currentVersion: string | null;
+  /**
+   * The "<owner>/<name>" GitHub repository the daemon reported it updates
+   * from. Null or absent for a daemon that predates reporting it.
+   */
+  releaseRepository?: string | null;
   isOnline: boolean;
   /**
    * Non-null when the daemon process was spawned by a managed launcher
@@ -134,22 +204,51 @@ interface UpdateSectionProps {
 export function UpdateSection({
   runtimeId,
   currentVersion,
+  releaseRepository,
   isOnline,
   launchedBy,
 }: UpdateSectionProps) {
   const { t } = useT("runtimes");
   const isManaged = launchedBy === "desktop";
-  const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  // The latest release tag, kept with the repository it was fetched from so a
+  // tag from a previous channel is never shown against the current one.
+  const [latestRelease, setLatestRelease] = useState<{
+    repository: string;
+    version: string | null;
+  } | null>(null);
   // The machine's update as the server last reported it.
   const [update, setUpdate] = useState<RuntimeUpdate | null>(null);
   const [note, setNote] = useState<Note | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
 
-  // Fetch latest version on mount.
+  const channel = releaseChannel(releaseRepository, currentVersion);
+  const channelRepository = channel?.repository ?? null;
+
+  // Only a tag fetched from the current channel that parses as a release of
+  // that channel counts; anything else (a tag left from the previous channel
+  // before the effect below re-runs, or a tag this channel cannot order)
+  // supports neither "update available" nor "Latest".
+  const latestVersion =
+    channel &&
+    latestRelease?.version &&
+    latestRelease.repository.toLowerCase() === channel.repository.toLowerCase() &&
+    parseReleaseVersion(latestRelease.version, channel.fork) !== null
+      ? latestRelease.version
+      : null;
+
+  // Fetch the latest version of the daemon's own release channel.
   useEffect(() => {
-    fetchLatestVersion().then(setLatestVersion);
-  }, []);
+    setLatestRelease(null);
+    if (!channelRepository) return;
+    let stale = false;
+    fetchLatestVersion(channelRepository).then((version) => {
+      if (!stale) setLatestRelease({ repository: channelRepository, version });
+    });
+    return () => {
+      stale = true;
+    };
+  }, [channelRepository]);
 
   // A reload, or another runtime of the same daemon, picks up the queue.
   // Switching machines replaces whatever the previous one showed.
@@ -245,16 +344,21 @@ export function UpdateSection({
   };
 
   const hasUpdate =
+    channel &&
     currentVersion &&
     latestVersion &&
-    isNewer(latestVersion, currentVersion);
+    isNewer(latestVersion, currentVersion, channel.fork);
 
   // A source build cannot be ordered against a release tag, so neither
   // "update available" nor "Latest" is a claim we can make. Say that, rather
   // than defaulting to "Latest" and telling the operator their local binary is
-  // up to date when we never parsed its version.
+  // up to date when we never parsed its version. With an unknown channel we
+  // cannot tell either way, so no label is shown and no latest version is
+  // fetched.
   const isLocalBuild =
-    !!currentVersion && parseReleaseVersion(currentVersion) === null;
+    !!channel &&
+    !!currentVersion &&
+    parseReleaseVersion(currentVersion, channel.fork) === null;
 
   // Cancelled, expired, and neutral failures leave the card idle with a note.
   const neutral = update ? neutralFailure(update) : null;

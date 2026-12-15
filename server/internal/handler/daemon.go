@@ -354,7 +354,10 @@ type DaemonRegisterRequest struct {
 	DeviceName      string   `json:"device_name"`
 	CLIVersion      string   `json:"cli_version"` // multica CLI version
 	LaunchedBy      string   `json:"launched_by"` // "desktop" when spawned by the Electron app
-	Runtimes        []struct {
+	// ReleaseRepository is the "<owner>/<name>" GitHub repository the CLI
+	// updates from; the web UI reads it to check that channel for updates.
+	ReleaseRepository string `json:"release_repository"`
+	Runtimes          []struct {
 		Name        string `json:"name"`
 		RuntimeMode string `json:"runtime_mode,omitempty"`
 		Type        string `json:"type"`
@@ -831,10 +834,11 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 		// same signal the claim path uses, instead of re-deriving it from a
 		// version string (MUL-5707).
 		metadata, _ := json.Marshal(map[string]any{
-			"version":      runtime.Version,
-			"cli_version":  req.CLIVersion,
-			"launched_by":  req.LaunchedBy,
-			"capabilities": requestClientCapabilities(r),
+			"version":            runtime.Version,
+			"cli_version":        req.CLIVersion,
+			"launched_by":        req.LaunchedBy,
+			"release_repository": req.ReleaseRepository,
+			"capabilities":       requestClientCapabilities(r),
 		})
 
 		var registered db.AgentRuntime
@@ -1082,6 +1086,7 @@ func (h *Handler) DaemonRegister(w http.ResponseWriter, r *http.Request) {
 					"version":                            "",
 					"cli_version":                        req.CLIVersion,
 					"launched_by":                        req.LaunchedBy,
+					"release_repository":                 req.ReleaseRepository,
 					"capabilities":                       requestClientCapabilities(r),
 					"runtime_profile_registration_error": true,
 					"runtime_profile_failure_reason":     reason,

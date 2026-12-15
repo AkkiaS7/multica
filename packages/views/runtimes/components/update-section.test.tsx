@@ -25,12 +25,14 @@ function renderSection(props: {
   runtimeId: string | null;
   launchedBy?: string | null;
   currentVersion?: string;
+  releaseRepository?: string | null;
 }) {
   return render(
     <I18nProvider locale="en" resources={TEST_RESOURCES}>
       <UpdateSection
         runtimeId={props.runtimeId}
         currentVersion={props.currentVersion ?? "v0.4.0"}
+        releaseRepository={props.releaseRepository}
         isOnline
         launchedBy={props.launchedBy}
       />
@@ -174,6 +176,229 @@ describe("UpdateSection non-release versions", () => {
     ).not.toBeInTheDocument();
     expect(screen.queryByText("Local build")).not.toBeInTheDocument();
   });
+});
+
+// A fork build updates from its own repository and also ships
+// "X.Y.Z-selfhost.N" releases. The daemon reports that repository, and the
+// card must check it — never the official one — with the same version rules
+// the daemon's own update path uses.
+describe("UpdateSection release channels", () => {
+  const FORK = "example-owner/multica";
+  // Between the clocks of the neighbouring suites, so no cached tag leaks across.
+  let clock = Date.now() + 50 * 60 * 60 * 1000;
+  let fetchMock: ReturnType<typeof vi.fn>;
+
+  function serveLatest(tags: Record<string, string>) {
+    fetchMock = vi.fn(async (url: string) => {
+      const repo = /repos\/(.+)\/releases\/latest$/.exec(url)?.[1] ?? "";
+      const tag = tags[repo];
+      return tag
+        ? { ok: true, json: async () => ({ tag_name: tag }) }
+        : { ok: false, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+  }
+
+  beforeEach(() => {
+    clock += 60 * 60 * 1000;
+    vi.spyOn(Date, "now").mockReturnValue(clock);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("offers the newer selfhost release of the daemon's own repository", async () => {
+    serveLatest({ [FORK]: "v0.15.0-selfhost.2", "multica-ai/multica": "v0.15.1" });
+    vi.mocked(api.initiateUpdate).mockResolvedValue({
+      id: "update-1",
+      runtime_id: "runtime-1",
+      status: "pending",
+      target_version: "v0.15.0-selfhost.2",
+      cancellable: false,
+      created_at: "",
+      updated_at: "",
+    });
+
+    renderSection({
+      runtimeId: "runtime-1",
+      currentVersion: "v0.15.0-selfhost.1",
+      releaseRepository: FORK,
+    });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Update" }));
+    expect(screen.getByText("v0.15.0-selfhost.2")).toBeInTheDocument();
+    expect(fetchMock).toHaveBeenCalledWith(
+      `https://api.github.com/repos/${FORK}/releases/latest`,
+      expect.anything(),
+    );
+    expect(fetchMock).not.toHaveBeenCalledWith(
+      "https://api.github.com/repos/multica-ai/multica/releases/latest",
+      expect.anything(),
+    );
+    await waitFor(() =>
+      expect(api.initiateUpdate).toHaveBeenCalledWith("runtime-1", "v0.15.0-selfhost.2"),
+    );
+  });
+
+  it("reports a selfhost release on its channel's latest tag as Latest", async () => {
+    serveLatest({ [FORK]: "v0.15.0-selfhost.2" });
+
+    renderSection({
+      runtimeId: "runtime-1",
+      currentVersion: "v0.15.0-selfhost.2",
+      releaseRepository: FORK,
+    });
+
+    expect(await screen.findByText("Latest")).toBeInTheDocument();
+    expect(screen.queryByText("Local build")).not.toBeInTheDocument();
+  });
+
+  it("orders the upstream base first and a plain X.Y.Z as selfhost 0", async () => {
+    serveLatest({ [FORK]: "v0.15.0" });
+
+    renderSection({
+      runtimeId: "runtime-1",
+      currentVersion: "v0.15.0-selfhost.1",
+      releaseRepository: FORK,
+    });
+
+    expect(await screen.findByText("Latest")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+  });
+
+  it("treats a selfhost version with a describe tail as a local build", async () => {
+    serveLatest({ [FORK]: "v0.15.0-selfhost.2" });
+
+    renderSection({
+      runtimeId: "runtime-1",
+      currentVersion: "v0.15.0-selfhost.2-3-gabc1234",
+      releaseRepository: FORK,
+    });
+
+    expect(await screen.findByText("Local build")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+  });
+
+  it("keeps the official channel on plain X.Y.Z versions", async () => {
+    serveLatest({ "multica-ai/multica": "v0.15.1" });
+
+    renderSection({
+      runtimeId: "runtime-1",
+      currentVersion: "v0.15.0-selfhost.2",
+      releaseRepository: "multica-ai/multica",
+    });
+
+    expect(await screen.findByText("Local build")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+  });
+
+  // Text the DOM showed at any point while `record` runs, including a frame
+  // committed between a prop change and the effects that follow it.
+  async function shownWhile(container: HTMLElement, record: () => void): Promise<string> {
+    const shown: string[] = [];
+    const collect = (records: MutationRecord[]) => {
+      for (const r of records) {
+        for (const node of Array.from(r.addedNodes)) shown.push(node.textContent ?? "");
+        if (r.type === "characterData") shown.push(r.target.textContent ?? "");
+      }
+    };
+    const observer = new MutationObserver(collect);
+    observer.observe(container, { childList: true, subtree: true, characterData: true });
+    record();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    collect(observer.takeRecords());
+    observer.disconnect();
+    return shown.join(" ");
+  }
+
+  function sectionProps(props: {
+    currentVersion: string;
+    releaseRepository: string | null;
+  }) {
+    return (
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <UpdateSection runtimeId="runtime-1" isOnline {...props} />
+      </I18nProvider>
+    );
+  }
+
+  // Each switch starts from a state whose DOM differs from the leftover claim,
+  // so a frame showing that claim adds nodes the observer records.
+  for (const [label, before, after] of [
+    [
+      "a fork whose tag has not loaded yet",
+      { currentVersion: "v0.17.0", releaseRepository: "multica-ai/multica" },
+      { currentVersion: "v0.15.0", releaseRepository: FORK },
+    ],
+    [
+      "an unknown repository",
+      { currentVersion: "v0.15.0", releaseRepository: "multica-ai/multica" },
+      { currentVersion: "v0.15.0-selfhost.1", releaseRepository: null },
+    ],
+  ] as const) {
+    it(`never shows the previous channel's tag after switching to ${label}`, async () => {
+      // The fork's tag never arrives, so only a leftover official tag could
+      // produce a claim.
+      fetchMock = vi.fn((url: string) =>
+        url.includes("multica-ai/multica")
+          ? Promise.resolve({ ok: true, json: async () => ({ tag_name: "v0.16.0" }) })
+          : new Promise(() => {}),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { container, rerender } = render(sectionProps(before));
+      await waitFor(() => expect(container).toHaveTextContent(/Latest|v0\.16\.0/));
+
+      const shown = await shownWhile(container, () => rerender(sectionProps(after)));
+
+      expect(shown).not.toContain("v0.16.0");
+      expect(shown).not.toContain("Latest");
+      expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Latest")).not.toBeInTheDocument();
+    });
+  }
+
+  for (const tag of ["nightly", "v0.16.0-rc.1", "v0.15.0-selfhost.01"]) {
+    it(`makes no claim when the channel's latest tag is "${tag}"`, async () => {
+      serveLatest({ [FORK]: tag });
+
+      renderSection({
+        runtimeId: "runtime-1",
+        currentVersion: "v0.15.0-selfhost.1",
+        releaseRepository: FORK,
+      });
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(screen.queryByText("Latest")).not.toBeInTheDocument();
+      expect(screen.queryByText(tag)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+    });
+  }
+
+  for (const [label, releaseRepository] of [
+    ["an unreported repository", null],
+    ["a malformed repository", "../multica"],
+  ] as const) {
+    it(`makes no claim for a selfhost version with ${label}`, async () => {
+      serveLatest({ "multica-ai/multica": "v0.15.1" });
+
+      renderSection({
+        runtimeId: "runtime-1",
+        currentVersion: "v0.15.0-selfhost.2",
+        releaseRepository,
+      });
+
+      expect(await screen.findByText("v0.15.0-selfhost.2")).toBeInTheDocument();
+      // Give a stray fetch a chance to land before asserting it never did.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(screen.queryByText("Local build")).not.toBeInTheDocument();
+      expect(screen.queryByText("Latest")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+    });
+  }
 });
 
 describe("UpdateSection queued updates", () => {

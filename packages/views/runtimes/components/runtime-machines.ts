@@ -19,6 +19,11 @@ export interface RuntimeMachine {
   deviceSummary: string | null;
   deviceInfo: string | null;
   cliVersion: string | null;
+  /**
+   * The "<owner>/<name>" GitHub repository the CLI updates from, as reported
+   * alongside `cliVersion`. Null for a daemon that does not report it.
+   */
+  releaseRepository: string | null;
   launchedBy: string | null;
   mode: AgentRuntime["runtime_mode"];
   section: RuntimeMachineSection;
@@ -137,6 +142,7 @@ function placeholderLocalMachine(
     deviceSummary: null,
     deviceInfo: null,
     cliVersion: null,
+    releaseRepository: null,
     launchedBy: null,
     mode: "local",
     section: "local",
@@ -255,6 +261,7 @@ function finalizeRuntimeMachine(
     },
     { runningCount: 0, queuedCount: 0 },
   );
+  const cliReport = currentMachineReport(runtimes, "cli_version");
 
   return {
     id: draft.id,
@@ -263,7 +270,10 @@ function finalizeRuntimeMachine(
     subtitle,
     deviceSummary: compactDeviceInfo(deviceInfo, title),
     deviceInfo,
-    cliVersion: currentMachineMetadata(runtimes, "cli_version"),
+    cliVersion: metadataString(cliReport, "cli_version"),
+    // From the same report as the version: the channel only means something
+    // next to the version it was reported with.
+    releaseRepository: metadataString(cliReport, "release_repository"),
     launchedBy: currentMachineMetadata(runtimes, "launched_by"),
     mode: draft.mode,
     section: isCurrent ? "local" : draft.mode === "cloud" ? "cloud" : "remote",
@@ -399,14 +409,29 @@ function currentMachineMetadata(
   runtimes: AgentRuntime[],
   key: "cli_version" | "launched_by",
 ): string | null {
+  return metadataString(currentMachineReport(runtimes, key), key);
+}
+
+/** The newest runtime report that carries `key`, preferring online runtimes. */
+function currentMachineReport(
+  runtimes: AgentRuntime[],
+  key: "cli_version" | "launched_by",
+): AgentRuntime | null {
   const online = runtimes.filter((runtime) => runtime.status === "online");
   const candidates = online.length > 0 ? online : runtimes;
 
   for (const runtime of candidates.toSorted(compareRuntimeReports)) {
-    const value = runtime.metadata?.[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
+    if (metadataString(runtime, key)) return runtime;
   }
   return null;
+}
+
+function metadataString(
+  runtime: AgentRuntime | null,
+  key: "cli_version" | "launched_by" | "release_repository",
+): string | null {
+  const value = runtime?.metadata?.[key];
+  return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
 function compareRuntimeReports(a: AgentRuntime, b: AgentRuntime): number {
