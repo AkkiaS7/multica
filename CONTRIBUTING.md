@@ -50,6 +50,14 @@ Select the affected area so we can route the report. Bug reports also ask for
 the deployment type. Screenshots are optional for issues; the mandatory
 screenshot rule below applies to PRs that change UI or interactions.
 
+## 向 AkkiaS7/multica fork 提交
+
+- 以 `selfhost` 为起点开分支，并在创建 PR 时选择 `selfhost` 为目标。网页上打开 [Pull requests](https://github.com/AkkiaS7/multica/pulls)，选择 New pull request，再将 base 设为 `selfhost`。用 GitHub CLI 时显式指定 `--base selfhost`，例如 `gh pr create --repo AkkiaS7/multica --base selfhost --head contribution/example-fix`。
+- 尚无跟踪 issue 的贡献使用 `contribution/<topic>` 分支，已有跟踪 issue 的改动沿用对应的关联方式。
+- `main` 用于快进同步上游。如果 PR 误投 `main`，请将目标改为 `selfhost`，然后重新确认提交列表及差异范围。
+
+维护者可在 GitHub 仓库设置中导入 [main 镜像分支规则](.github/rulesets/main-mirror.json)。文件以停用状态供审阅。激活前，确认现有的上游同步身份并为其配置 **Always allow**，使其可以直接快进更新。该身份仅用于执行 `main` 的快进同步。激活后，核对规则仅命中 `main`，常规合并身份无法合并到 `main`，同步身份仍可执行正常的快进推送。
+
 ## Pull Request Requirements
 
 Use the [PR template](.github/PULL_REQUEST_TEMPLATE.md) with these five sections:
