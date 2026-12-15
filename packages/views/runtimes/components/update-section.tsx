@@ -210,7 +210,12 @@ export function UpdateSection({
 }: UpdateSectionProps) {
   const { t } = useT("runtimes");
   const isManaged = launchedBy === "desktop";
-  const [latestVersion, setLatestVersion] = useState<string | null>(null);
+  // The latest release tag, kept with the repository it was fetched from so a
+  // tag from a previous channel is never shown against the current one.
+  const [latestRelease, setLatestRelease] = useState<{
+    repository: string;
+    version: string | null;
+  } | null>(null);
   // The machine's update as the server last reported it.
   const [update, setUpdate] = useState<RuntimeUpdate | null>(null);
   const [note, setNote] = useState<Note | null>(null);
@@ -220,13 +225,25 @@ export function UpdateSection({
   const channel = releaseChannel(releaseRepository, currentVersion);
   const channelRepository = channel?.repository ?? null;
 
+  // Only a tag fetched from the current channel that parses as a release of
+  // that channel counts; anything else (a tag left from the previous channel
+  // before the effect below re-runs, or a tag this channel cannot order)
+  // supports neither "update available" nor "Latest".
+  const latestVersion =
+    channel &&
+    latestRelease?.version &&
+    latestRelease.repository.toLowerCase() === channel.repository.toLowerCase() &&
+    parseReleaseVersion(latestRelease.version, channel.fork) !== null
+      ? latestRelease.version
+      : null;
+
   // Fetch the latest version of the daemon's own release channel.
   useEffect(() => {
-    setLatestVersion(null);
+    setLatestRelease(null);
     if (!channelRepository) return;
     let stale = false;
     fetchLatestVersion(channelRepository).then((version) => {
-      if (!stale) setLatestVersion(version);
+      if (!stale) setLatestRelease({ repository: channelRepository, version });
     });
     return () => {
       stale = true;

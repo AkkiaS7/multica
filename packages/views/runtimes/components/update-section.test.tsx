@@ -293,6 +293,90 @@ describe("UpdateSection release channels", () => {
     expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
   });
 
+  // Text the DOM showed at any point while `record` runs, including a frame
+  // committed between a prop change and the effects that follow it.
+  async function shownWhile(container: HTMLElement, record: () => void): Promise<string> {
+    const shown: string[] = [];
+    const collect = (records: MutationRecord[]) => {
+      for (const r of records) {
+        for (const node of Array.from(r.addedNodes)) shown.push(node.textContent ?? "");
+        if (r.type === "characterData") shown.push(r.target.textContent ?? "");
+      }
+    };
+    const observer = new MutationObserver(collect);
+    observer.observe(container, { childList: true, subtree: true, characterData: true });
+    record();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    collect(observer.takeRecords());
+    observer.disconnect();
+    return shown.join(" ");
+  }
+
+  function sectionProps(props: {
+    currentVersion: string;
+    releaseRepository: string | null;
+  }) {
+    return (
+      <I18nProvider locale="en" resources={TEST_RESOURCES}>
+        <UpdateSection runtimeId="runtime-1" isOnline {...props} />
+      </I18nProvider>
+    );
+  }
+
+  // Each switch starts from a state whose DOM differs from the leftover claim,
+  // so a frame showing that claim adds nodes the observer records.
+  for (const [label, before, after] of [
+    [
+      "a fork whose tag has not loaded yet",
+      { currentVersion: "v0.17.0", releaseRepository: "multica-ai/multica" },
+      { currentVersion: "v0.15.0", releaseRepository: FORK },
+    ],
+    [
+      "an unknown repository",
+      { currentVersion: "v0.15.0", releaseRepository: "multica-ai/multica" },
+      { currentVersion: "v0.15.0-selfhost.1", releaseRepository: null },
+    ],
+  ] as const) {
+    it(`never shows the previous channel's tag after switching to ${label}`, async () => {
+      // The fork's tag never arrives, so only a leftover official tag could
+      // produce a claim.
+      fetchMock = vi.fn((url: string) =>
+        url.includes("multica-ai/multica")
+          ? Promise.resolve({ ok: true, json: async () => ({ tag_name: "v0.16.0" }) })
+          : new Promise(() => {}),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { container, rerender } = render(sectionProps(before));
+      await waitFor(() => expect(container).toHaveTextContent(/Latest|v0\.16\.0/));
+
+      const shown = await shownWhile(container, () => rerender(sectionProps(after)));
+
+      expect(shown).not.toContain("v0.16.0");
+      expect(shown).not.toContain("Latest");
+      expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Latest")).not.toBeInTheDocument();
+    });
+  }
+
+  for (const tag of ["nightly", "v0.16.0-rc.1", "v0.15.0-selfhost.01"]) {
+    it(`makes no claim when the channel's latest tag is "${tag}"`, async () => {
+      serveLatest({ [FORK]: tag });
+
+      renderSection({
+        runtimeId: "runtime-1",
+        currentVersion: "v0.15.0-selfhost.1",
+        releaseRepository: FORK,
+      });
+
+      await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(screen.queryByText("Latest")).not.toBeInTheDocument();
+      expect(screen.queryByText(tag)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Update" })).not.toBeInTheDocument();
+    });
+  }
+
   for (const [label, releaseRepository] of [
     ["an unreported repository", null],
     ["a malformed repository", "../multica"],
