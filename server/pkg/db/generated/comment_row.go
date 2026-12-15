@@ -29,6 +29,7 @@ func (r CreateCommentRow) Comment() Comment {
 		Revision:           r.Revision,
 		DeletedAt:          r.DeletedAt,
 		SuppressedAgentIds: r.SuppressedAgentIds,
+		IsRunFallback:      r.IsRunFallback,
 	}
 }
 
@@ -60,5 +61,6 @@ func (r UpdateCommentRow) Comment() Comment {
 		ActorSourceLabel: r.ActorSourceLabel,
 		Revision:         r.Revision,
 		DeletedAt:      r.DeletedAt,
+		IsRunFallback:  r.IsRunFallback,
 	}
 }

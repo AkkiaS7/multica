@@ -5447,7 +5447,7 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	// transaction (force session_id NULL + flag the row), so an auto-retry the
 	// same commit creates and wakes can never observe the withheld pointer or a
 	// missing continuity-gap flag.
-	task, transitioned, err := h.TaskService.CompleteTaskWithTransition(r.Context(), parseUUID(taskID), result, req.SessionID, req.WorkDir, req.BranchName, req.SessionRolloutMissing, req.RetiredSessionID, req.DurableWorkDir)
+	task, transitioned, fallbackComment, err := h.TaskService.CompleteTaskWithTransition(r.Context(), parseUUID(taskID), result, req.SessionID, req.WorkDir, req.BranchName, req.SessionRolloutMissing, req.RetiredSessionID, req.DurableWorkDir)
 	if err != nil {
 		// A CompleteTask error is an infrastructure failure (transaction /
 		// assistant-outcome write), not a bad request: an already-finalized
@@ -5464,6 +5464,9 @@ func (h *Handler) CompleteTask(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.emitIssueExecutedOnFirstCompletion(r, task)
+	// Route the report posted for the run like the run's own comment, before
+	// replays so they see the run's follow-up.
+	h.dispatchRunFallbackComment(r.Context(), task, fallbackComment)
 
 	// MUL-4195: guarantee at-least-once processing. If a member posted a
 	// deliberate comment while this run was executing (or one was merged into
@@ -5653,6 +5656,7 @@ func (h *Handler) reconcileCommentsOnCompletion(ctx context.Context, task *db.Ag
 			ExcludeTriggerCommentID: c.ID,
 			AuthoringTaskID:         c.SourceTaskID,
 			OriginatorUserID:        originatorUserID,
+			IsRunFallback:           c.IsRunFallback,
 		})
 		// Agent replies discovered only by timestamp must not start a new
 		// conversation. Replay explicit mentions, or a worker reply that the
@@ -5673,6 +5677,7 @@ func (h *Handler) reconcileCommentsOnCompletion(ctx context.Context, task *db.Ag
 				ExcludeTriggerCommentID: c.ID,
 				AuthoringTaskID:         c.SourceTaskID,
 				OriginatorUserID:        originatorUserID,
+				IsRunFallback:           c.IsRunFallback,
 			}, agentID)
 		}
 		if len(scoped) == 0 {

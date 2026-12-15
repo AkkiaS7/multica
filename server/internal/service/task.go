@@ -5213,7 +5213,7 @@ func startsWithAbsolutePath(s string) bool {
 // durableWorkDir is terminal delivery metadata, not a resume pointer: it is
 // populated only after the daemon confirms a disposable worktree is gone.
 func (s *TaskService) CompleteTask(ctx context.Context, taskID pgtype.UUID, result []byte, sessionID, workDir, branchName string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) (*db.AgentTaskQueue, error) {
-	task, _, err := s.CompleteTaskWithTransition(ctx, taskID, result, sessionID, workDir, branchName, sessionRolloutMissing, retiredSessionID, durableWorkDir)
+	task, _, _, err := s.CompleteTaskWithTransition(ctx, taskID, result, sessionID, workDir, branchName, sessionRolloutMissing, retiredSessionID, durableWorkDir)
 	return task, err
 }
 
@@ -5221,7 +5221,11 @@ func (s *TaskService) CompleteTask(ctx context.Context, taskID pgtype.UUID, resu
 // completed compare-and-swap. Callers with transaction-external side effects
 // must only run them when transitioned is true; a replay against an already
 // terminal task is still an idempotent success but must not emit them again.
-func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgtype.UUID, result []byte, sessionID, workDir, branchName string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) (*db.AgentTaskQueue, bool, error) {
+//
+// It also returns the report comment this completion synthesized from the
+// run's final output, if any, so the caller can route it like the comment the
+// run did not post.
+func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgtype.UUID, result []byte, sessionID, workDir, branchName string, sessionRolloutMissing bool, retiredSessionID, durableWorkDir string) (*db.AgentTaskQueue, bool, *db.Comment, error) {
 	var task db.AgentTaskQueue
 	var change *qoderIssueChange
 	// chatAssistantMsg is the single assistant outcome row written for a chat
@@ -5320,7 +5324,7 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 					"current_status", existing.Status,
 					"agent_id", util.UUIDToString(existing.AgentID),
 				)
-				return &existing, false, nil
+				return &existing, false, nil, nil
 			}
 			slog.Warn("complete task failed",
 				"task_id", util.UUIDToString(taskID),
@@ -5336,7 +5340,7 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 				"lookup_error", lookupErr,
 			)
 		}
-		return nil, false, fmt.Errorf("complete task: %w", err)
+		return nil, false, nil, fmt.Errorf("complete task: %w", err)
 	}
 
 	s.publishQoderIssueChange(ctx, change)
@@ -5352,6 +5356,7 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 	// tasks, TriggerCommentID threads the fallback under the original comment;
 	// for assignment-triggered tasks it is NULL and the fallback is top-level.
 	// Chat tasks have no IssueID and are handled separately below.
+	var fallbackComment *db.Comment
 	if task.IssueID.Valid {
 		suppressNoActionComment, err := HasSquadLeaderNoActionEvaluationForTask(ctx, s.Queries, task)
 		if err != nil {
@@ -5388,7 +5393,7 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 						// must never reach the issue thread, even as a clipped excerpt.
 						content := truncateFallbackCommentBody(redact.Text(body), maxSynthesizedFallbackCommentRunes)
 						content = redact.Text(runWarningFallbackNotice(result)) + content
-						s.createAgentComment(ctx, task.IssueID, task.AgentID, content, "comment", task.TriggerCommentID, task.ID)
+						fallbackComment = s.createAgentCommentRow(ctx, task.IssueID, task.AgentID, content, "comment", task.TriggerCommentID, task.ID, true)
 					}
 				}
 			}
@@ -5439,7 +5444,7 @@ func (s *TaskService) CompleteTaskWithTransition(ctx context.Context, taskID pgt
 	// Broadcast
 	s.broadcastTaskEvent(ctx, protocol.EventTaskCompleted, task)
 
-	return &task, true, nil
+	return &task, true, fallbackComment, nil
 }
 
 // chatNoResponseFallback is the non-empty English body stored on a no_response
@@ -8629,8 +8634,14 @@ func commentEventFields(c db.Comment) map[string]any {
 }
 
 func (s *TaskService) createAgentComment(ctx context.Context, issueID, agentID pgtype.UUID, content, commentType string, parentID, sourceTaskID pgtype.UUID) {
+	s.createAgentCommentRow(ctx, issueID, agentID, content, commentType, parentID, sourceTaskID, false)
+}
+
+// createAgentCommentRow is createAgentComment returning the stored comment.
+// runFallback marks a run's synthesized final report.
+func (s *TaskService) createAgentCommentRow(ctx context.Context, issueID, agentID pgtype.UUID, content, commentType string, parentID, sourceTaskID pgtype.UUID, runFallback bool) *db.Comment {
 	if content == "" {
-		return
+		return nil
 	}
 	// The content is what the daemon reported, e.g. a run's error. Nobody can
 	// resend it shorter, so it is cut to the comment limit, not refused.
@@ -8638,7 +8649,7 @@ func (s *TaskService) createAgentComment(ctx context.Context, issueID, agentID p
 	// Look up issue to get workspace ID for mention expansion and broadcasting.
 	issue, err := s.Queries.GetIssue(ctx, issueID)
 	if err != nil {
-		return
+		return nil
 	}
 	// Resolve the thread root for thread-level side effects without overwriting
 	// parentID. The stored parent_id must remain the exact comment being replied
@@ -8653,18 +8664,19 @@ func (s *TaskService) createAgentComment(ctx context.Context, issueID, agentID p
 		}
 	}
 	created, err := s.Queries.CreateComment(ctx, db.CreateCommentParams{
-		ID:           dbid.NewV7(),
-		IssueID:      issueID,
-		WorkspaceID:  issue.WorkspaceID,
-		AuthorType:   "agent",
-		AuthorID:     agentID,
-		Content:      content,
-		Type:         commentType,
-		ParentID:     parentID,
-		SourceTaskID: sourceTaskID,
+		ID:            dbid.NewV7(),
+		IssueID:       issueID,
+		WorkspaceID:   issue.WorkspaceID,
+		AuthorType:    "agent",
+		AuthorID:      agentID,
+		Content:       content,
+		Type:          commentType,
+		ParentID:      parentID,
+		SourceTaskID:  sourceTaskID,
+		IsRunFallback: pgtype.Bool{Bool: runFallback, Valid: true},
 	})
 	if err != nil {
-		return
+		return nil
 	}
 	comment := created.Comment()
 	commentFields := commentEventFields(comment)
@@ -8684,6 +8696,7 @@ func (s *TaskService) createAgentComment(ctx context.Context, issueID, agentID p
 		Payload:     payload,
 	})
 	s.AutoUnresolveThreadOnReply(ctx, rootComment, util.UUIDToString(issue.WorkspaceID), "agent", util.UUIDToString(agentID), sourceTaskID)
+	return &comment
 }
 
 // AutoUnresolveThreadOnReply clears resolved_at on the thread root when a
