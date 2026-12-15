@@ -19,8 +19,11 @@ import (
 // Write call. Captured by running the real CLI with the daemon's flags against
 // an endpoint that streams the tool_use and ends that response with
 // stop_reason=refusal (stop_details.category=frontier_llm), then answers the
-// continuation normally. Only the init frame's local inventory and paths were
-// stripped.
+// continuation normally. Sanitized: the init frame's local inventory and paths
+// were stripped, the session ID and event UUIDs were replaced with fixed test
+// values, and wall-clock timestamps, latencies and the result frame's usage and
+// cost metering were removed. Frame order, message IDs, tool_use IDs and the
+// refusal_retry linkage are unchanged.
 const claudeSafeguardsInterruptedFixture = "testdata/claude-code-2.1.335-safeguards-interrupted.jsonl"
 
 func TestClaudeExecuteWarnsWhenSafeguardsStopAResponse(t *testing.T) {
