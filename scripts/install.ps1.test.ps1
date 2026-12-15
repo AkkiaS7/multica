@@ -572,8 +572,9 @@ $fixtureHash = (Get-FileHash -Path (Join-Path $fixtureDir "multica.zip") -Algori
 $otherHash = "0" * 64
 $checksumFixtures = @{
     valid = "$otherHash  multica-cli-0.15.0-windows-arm64.zip`n$($fixtureHash.ToUpperInvariant())  multica-cli-0.15.0-windows-amd64.zip`n"
-    # Only a longer name that merely contains the asset name: not an entry for it.
-    missing = "$otherHash  multica-cli-0.15.0-windows-arm64.zip`n$fixtureHash  multica-cli-0.15.0-windows-amd64.zip.sbom.json`n"
+    # Only names other than the downloaded asset: a longer name that merely
+    # contains it, the legacy archive name, and the asset name in another case.
+    missing = "$otherHash  multica-cli-0.15.0-windows-arm64.zip`n$fixtureHash  multica-cli-0.15.0-windows-amd64.zip.sbom.json`n$fixtureHash  multica_windows_amd64.zip`n$fixtureHash  MULTICA-CLI-0.15.0-WINDOWS-AMD64.ZIP`n"
     mismatch = "$otherHash  multica-cli-0.15.0-windows-amd64.zip`n"
 }
 foreach ($name in $checksumFixtures.Keys) {
@@ -697,6 +698,8 @@ $cliCases = @(
     @{ Label = "fresh install without checksum"; Env = @{ MULTICA_TEST_CHECKSUMS = "unavailable" }; Succeeds = $false; Downloads = $true; Binary = $null; Expect = @("Refusing to install") }
     @{ Label = "swap fails"; Env = @{ MULTICA_TEST_INSTALLED = "0.14.0"; MULTICA_TEST_REPLACE_FAILS = "1" }; Succeeds = $false; Downloads = $true; Binary = "old-binary"; Expect = @("simulated ReplaceFile failure", "The previously installed CLI was kept") }
     @{ Label = "source build of the latest release"; Env = @{ MULTICA_TEST_INSTALLED = "v0.15.0-3-gabc1234-dirty" }; Succeeds = $true; Downloads = $true; Binary = "new-binary"; Expect = @("v0.15.0-3-gabc1234-dirty installed, latest is v0.15.0") }
+    @{ Label = "older source build installed"; Env = @{ MULTICA_TEST_INSTALLED = "v0.14.0-3-gabc1234" }; Succeeds = $true; Downloads = $true; Binary = "new-binary"; Expect = @("v0.14.0-3-gabc1234 installed, latest is v0.15.0") }
+    @{ Label = "newer source build installed"; Env = @{ MULTICA_TEST_INSTALLED = "v0.17.0-3-gabc1234" }; Succeeds = $true; Downloads = $false; Binary = "old-binary"; Expect = @("Multica CLI is up to date (v0.17.0-3-gabc1234)") }
     @{ Label = "latest release installed"; Env = @{ MULTICA_TEST_INSTALLED = "0.15.0" }; Succeeds = $true; Downloads = $false; Binary = "old-binary"; Expect = @("Multica CLI is up to date (v0.15.0)") }
     @{ Label = "newer release installed"; Env = @{ MULTICA_TEST_INSTALLED = "0.16.0" }; Succeeds = $true; Downloads = $false; Binary = "old-binary"; Expect = @("Multica CLI is up to date (v0.16.0)") }
 )

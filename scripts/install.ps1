@@ -358,13 +358,13 @@ function Get-InstalledCliVersion {
     return $null
 }
 
-# SHA256 recorded for one of FileNames in a checksums.txt body
-# ("<sha256>  <file>" per line, as written by sha256sum / GoReleaser), in
-# lower case; $null when no line names one of those files.
+# SHA256 recorded for FileName in a checksums.txt body ("<sha256>  <file>"
+# per line, as written by sha256sum / GoReleaser), in lower case; $null when no
+# line names exactly that file (case-sensitive, as release asset names are).
 function Get-ChecksumEntry {
     param(
         [string]$Content,
-        [string[]]$FileNames
+        [string]$FileName
     )
 
     foreach ($line in ("$Content" -split "`r?`n")) {
@@ -373,7 +373,7 @@ function Get-ChecksumEntry {
             continue
         }
         $name = $fields[1].TrimStart('*')
-        if ($FileNames -contains $name) {
+        if ($name -ceq $FileName) {
             return $fields[0].ToLowerInvariant()
         }
     }
@@ -470,7 +470,6 @@ function Install-CliBinary {
 
     $version = $latest.TrimStart('v')
     $releaseAsset = "multica-cli-$version-windows-$arch.zip"
-    $legacyAsset = "multica_windows_$arch.zip"
     $url = "https://github.com/multica-ai/multica/releases/download/$latest/$releaseAsset"
     $checksumUrl = "https://github.com/multica-ai/multica/releases/download/$latest/checksums.txt"
 
@@ -502,28 +501,28 @@ function Install-CliBinary {
             Write-Fail "Could not download $checksumUrl ($_). Refusing to install a CLI binary that cannot be verified; nothing was changed."
         }
 
-        $expectedHash = Get-ChecksumEntry -Content $checksumContent -FileNames @($releaseAsset, $legacyAsset)
+        $expectedHash = Get-ChecksumEntry -Content $checksumContent -FileName $releaseAsset
         if (-not $expectedHash) {
             Write-Fail "checksums.txt has no SHA256 entry for $releaseAsset. Refusing to install a CLI binary that cannot be verified; nothing was changed."
         }
-        $actualHash = (Get-FileHash -Path $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
+        $actualHash = (Get-FileHash -LiteralPath $zipFile -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actualHash -ne $expectedHash) {
             Write-Fail "Checksum verification failed. Expected: $expectedHash, Got: $actualHash"
         }
         Write-Ok "Checksum verified"
 
-        Expand-Archive -Path $zipFile -DestinationPath $tmpDir -Force
+        Expand-Archive -LiteralPath $zipFile -DestinationPath $tmpDir -Force
 
         $exeSrc = Join-Path $tmpDir "multica.exe"
         if (-not (Test-Path -LiteralPath $exeSrc)) {
-            $exeSrc = Get-ChildItem -Path $tmpDir -Filter "multica.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
+            $exeSrc = Get-ChildItem -LiteralPath $tmpDir -Filter "multica.exe" -Recurse | Select-Object -First 1 -ExpandProperty FullName
         }
         if (-not $exeSrc -or -not (Test-Path -LiteralPath $exeSrc)) {
             Write-Fail "multica.exe not found in downloaded archive."
         }
 
         $binDir = Join-Path $env:USERPROFILE ".multica\bin"
-        if (-not (Test-Path $binDir)) {
+        if (-not (Test-Path -LiteralPath $binDir)) {
             New-Item -ItemType Directory -Path $binDir -Force | Out-Null
         }
         Install-CliExecutable -Source $exeSrc -BinDir $binDir
@@ -550,24 +549,34 @@ function Add-ToUserPath {
     Write-Info "Added $Dir to user PATH (restart your terminal for other sessions to pick it up)."
 }
 
+# Whether the installed CLI version needs no upgrade to the latest release.
+# Numeric versions are compared by value, so a newer build is never replaced
+# by an older release. When the numbers are equal, an installed version with a
+# suffix (a source build such as v0.15.0-3-gabc1234, or a pre-release) is
+# replaced by the release itself.
+function Test-CliUpToDate {
+    param([string]$Installed, [string]$Latest)
+
+    if (-not $Installed) { return $false }
+    if (-not $Latest) { return $true }
+
+    $pattern = '^v?(\d+(?:\.\d+){1,3})(.*)$'
+    if ($Installed -notmatch $pattern) { return ($Installed -replace '^v','') -eq ($Latest -replace '^v','') }
+    $installedCore = [System.Version]$Matches[1]
+    $installedSuffix = $Matches[2]
+    if ($Latest -notmatch $pattern) { return ($Installed -replace '^v','') -eq ($Latest -replace '^v','') }
+    $latestCore = [System.Version]$Matches[1]
+
+    if ($installedCore -ne $latestCore) { return $installedCore -gt $latestCore }
+    return -not $installedSuffix
+}
+
 function Install-Cli {
     if (Test-CommandExists "multica") {
         $currentVer = Get-InstalledCliVersion
         $latestVer = Get-LatestVersion
 
-        $currentCmp = if ($currentVer) { $currentVer -replace '^v','' } else { $null }
-        $latestCmp = if ($latestVer) { $latestVer -replace '^v','' } else { $null }
-
-        $isUpToDate = $currentCmp -and -not $latestCmp
-        if (-not $isUpToDate) {
-            try {
-                $isUpToDate = $currentCmp -and $latestCmp -and ([System.Version]$currentCmp -ge [System.Version]$latestCmp)
-            } catch {
-                $isUpToDate = $currentCmp -and $latestCmp -and ($currentCmp -eq $latestCmp)
-            }
-        }
-
-        if ($isUpToDate) {
+        if (Test-CliUpToDate -Installed $currentVer -Latest $latestVer) {
             Write-Ok "Multica CLI is up to date ($currentVer)"
             return
         }
