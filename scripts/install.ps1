@@ -386,6 +386,20 @@ function Invoke-FileReplace {
     [System.IO.File]::Replace($Source, $Destination, $Backup)
 }
 
+# Remove backups left by earlier installs: either still locked by the old
+# binary when that install finished, or left behind when a failed swap could
+# not restore them. Only called once a new multica.exe is in place, so none of
+# them is needed for recovery any more, and only names the installer itself
+# generates ("multica.exe.<32 hex digits>.old") are touched, so backups a user
+# made by hand stay.
+function Remove-InstallerBackups {
+    param([string]$BinDir)
+
+    Get-ChildItem -LiteralPath $BinDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -cmatch '^multica\.exe\.[0-9a-f]{32}\.old$' } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
 # Put a verified multica.exe in place without ever leaving BinDir without a
 # working binary. The new file is first staged next to the target, because
 # ReplaceFile only works within one volume and %TEMP% may be elsewhere; the
@@ -398,11 +412,6 @@ function Install-CliExecutable {
     $suffix = [guid]::NewGuid().ToString("N")
     $staged = Join-Path $BinDir "multica.exe.$suffix.new"
     $backup = Join-Path $BinDir "multica.exe.$suffix.old"
-
-    # Backups from earlier upgrades that could not be deleted while the old
-    # binary was still running.
-    Get-ChildItem -LiteralPath $BinDir -Filter "multica.exe.*.old" -ErrorAction SilentlyContinue |
-        Remove-Item -Force -ErrorAction SilentlyContinue
 
     try {
         Copy-Item -LiteralPath $Source -Destination $staged -Force
@@ -418,6 +427,7 @@ function Install-CliExecutable {
             Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
             Write-Fail "Could not install the CLI binary to $($target): $_"
         }
+        Remove-InstallerBackups -BinDir $BinDir
         return
     }
 
@@ -436,8 +446,9 @@ function Install-CliExecutable {
     }
 
     # Still locked while the old binary runs (e.g. the daemon); the next
-    # install removes it.
+    # successful install removes it.
     Remove-Item -LiteralPath $backup -Force -ErrorAction SilentlyContinue
+    Remove-InstallerBackups -BinDir $BinDir
 }
 
 # ---------------------------------------------------------------------------

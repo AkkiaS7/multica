@@ -580,6 +580,8 @@ foreach ($name in $checksumFixtures.Keys) {
     [System.IO.File]::WriteAllText((Join-Path $fixtureDir "checksums-$name.txt"), $checksumFixtures[$name])
 }
 
+$script:ManualBackups = @("multica.exe.manual.old", "multica.exe.FEDCBA9876543210FEDCBA9876543210.old", "multica.exe.bak")
+
 # Runs the default (CLI) install for one case in a child process with its own
 # USERPROFILE and temp directory, and reports what ended up on disk.
 function Invoke-CliInstallCase {
@@ -597,6 +599,11 @@ function Invoke-CliInstallCase {
     }
     # A backup an earlier upgrade could not delete while the old CLI ran.
     Set-Content -Path (Join-Path $binDir "multica.exe.0123456789abcdef0123456789abcdef.old") -Value "stale" -NoNewline
+    # Backups the user made by hand, including one whose name only looks like
+    # the installer's; the installer must never remove these.
+    foreach ($manual in $script:ManualBackups) {
+        Set-Content -Path (Join-Path $binDir $manual) -Value "manual" -NoNewline
+    }
     # Whatever already sits at the fixed path the installer used to wipe.
     $foreign = Join-Path $tempDir "multica-install"
     New-Item -ItemType Directory -Path $foreign -Force | Out-Null
@@ -663,9 +670,15 @@ function Assert-CliCase {
         if ($Result.Output -notmatch [regex]::Escape($text)) { & $fail "expected the output to contain: $text" }
     }
     # No staged copy or backup from this run is left behind; a completed
-    # install also clears the stale backup.
+    # install also clears the stale backup, and only that one.
     $stale = "multica.exe.0123456789abcdef0123456789abcdef.old"
-    $leftovers = @($Result.BinFiles | Where-Object { $_ -ne "multica.exe" -and ($Case.Succeeds -and $Case.Downloads -or $_ -ne $stale) })
+    foreach ($manual in $script:ManualBackups) {
+        if ($Result.BinFiles -notcontains $manual) { & $fail "installer removed the user's backup $manual" }
+    }
+    $installed = $Case.Succeeds -and $Case.Downloads
+    if ($installed -and $Result.BinFiles -contains $stale) { & $fail "a completed install must remove the stale backup $stale" }
+    if (-not $installed -and $Result.BinFiles -notcontains $stale) { & $fail "an install that changed nothing must keep the stale backup $stale" }
+    $leftovers = @($Result.BinFiles | Where-Object { $_ -ne "multica.exe" -and $_ -ne $stale -and $script:ManualBackups -notcontains $_ })
     if ($leftovers.Count -gt 0) {
         & $fail "unexpected files in the bin directory: $($leftovers -join ', ')"
     }
