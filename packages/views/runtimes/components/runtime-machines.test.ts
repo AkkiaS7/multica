@@ -81,6 +81,33 @@ describe("runtime machine grouping", () => {
     expect(machines[0]?.launchedBy).toBe("desktop");
   });
 
+  it("takes the release repository from the report that carries the CLI version", () => {
+    const machines = buildRuntimeMachines(
+      [
+        makeRuntime({
+          id: "rt-online",
+          provider: "claude",
+          metadata: { cli_version: "0.4.0" },
+        }),
+        makeRuntime({
+          id: "rt-stale",
+          provider: "copilot",
+          status: "offline",
+          last_seen_at: new Date(NOW - 4 * 24 * 60 * 60_000).toISOString(),
+          metadata: {
+            cli_version: "0.3.17-selfhost.1",
+            release_repository: "example-owner/multica",
+          },
+        }),
+      ],
+      { now: NOW },
+    );
+
+    expect(machines[0]?.cliVersion).toBe("0.4.0");
+    // The stale report's repository belongs to the stale version, not this one.
+    expect(machines[0]?.releaseRepository).toBeNull();
+  });
+
   it("uses a machine-wide custom name as the machine title, over the local name", () => {
     const machines = buildRuntimeMachines(
       [
