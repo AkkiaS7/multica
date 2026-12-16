@@ -417,6 +417,17 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 
 `--clear-event-filters` 與 `--event-filters-file` 不能同時使用。頂層為 `null` 或空陣列、包含未知欄位、無效 JSON 或空白事件/action 名稱的檔案會被拒絕。這些引數只適用於 Webhook 觸發器；建立時不傳過濾檔案則接收所有事件。事件匹配方式見[自動化](/autopilots#事件過濾)。
 
+### Webhook 簽章密鑰 [#webhook-signing-secret]
+
+`autopilot trigger-signing-secret` 設定 Webhook 觸發器的 HMAC-SHA256 簽章密鑰。密鑰只從 stdin 讀取，不會進入 shell 歷史或程序清單；沒有以參數傳入密鑰的選項。結尾的一個換行會被去掉，其餘內容須為單行、至少 16 個字元，且首尾不含空白。命令拒絕從互動式終端讀取。
+
+```bash
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --secret-stdin < secret.txt
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --clear
+```
+
+輸出只包含 `id`、`kind`、`provider`、`enabled` 和 `has_signing_secret`，不會列印 Webhook token、路徑、URL 或密鑰。`--clear` 清除密鑰，觸發器回到僅憑 URL token 驗證。`trigger-list` 在 `SIGNED` 欄顯示是否已設定，`autopilot get --output json` 為每個觸發器回傳 `has_signing_secret`。
+
 ## 命令概覽
 
 | 命令 | 用途 |
@@ -558,6 +569,7 @@ CLI 配置檔案包含可代表你訪問 Multica 的令牌。不要提交到倉�
 | | `trigger <id>` | 手動觸發一次 | |
 | | `runs <id>` | 檢視執行歷史 | |
 | | `trigger-add/trigger-update/trigger-delete/trigger-rotate-url` | 管理定時和 webhook 觸發器 | `trigger-add`：`--kind`（`schedule` 或 `webhook`）、`--cron`、`--timezone`（預設 UTC）、`--label` |
+| | `trigger-signing-secret` | 設定或清除 Webhook 觸發器的 HMAC 簽章密鑰 | `--secret-stdin` 或 `--clear`；密鑰只從 stdin 讀取 |
 | `workspace` | `list/get/create/update/switch` | 管理工作區；`switch` 設定當前 profile 的預設工作區；AI 代理執行時 `list` 只回傳所在工作區 | `create`：`--name`、`--slug`（均必填）、`--issue-prefix`、`--description`、`--context` / `--context-stdin`；`update` 可改除 slug 外的同類欄位 |
 | | `mcp list/add/update/remove` | 管理工作區的 MCP 服務庫 | 寫操作需要 owner/admin。這裡新增的服務不會分配給任何 agent——用 `multica agent mcp add` 分配給某個 agent。`list` 只列出名稱與 transport；儲存的條目是只寫的，任何角色都讀不回。`--server-config-file` / `--server-config-stdin` 避免 token 進入 shell 歷史 |
 | | `member list/invite <email>` | 檢視成員、發出邀請 | `invite`：`--role`（member 或 admin，預設 member） |

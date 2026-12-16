@@ -426,6 +426,17 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 
 `--clear-event-filters`와 `--event-filters-file`은 함께 사용할 수 없습니다. 최상위 값이 `null` 또는 빈 배열인 파일이나, 알 수 없는 필드, 잘못된 JSON 또는 비어 있거나 공백으로만 이루어진 이벤트/action 이름이 포함된 파일은 거부됩니다. 이 옵션들은 Webhook 트리거에만 적용됩니다. 필터 파일 없이 생성하면 모든 이벤트를 받습니다. 수신 이벤트의 매칭 방식은 [오토파일럿](/autopilots#event-filters)을 참고하세요.
 
+### Webhook 서명 시크릿 [#webhook-signing-secret]
+
+`autopilot trigger-signing-secret`은 webhook 트리거의 HMAC-SHA256 서명 시크릿을 설정합니다. 시크릿은 stdin에서만 읽으므로 셸 기록이나 프로세스 목록에 남지 않으며, 인자로 전달하는 옵션은 없습니다. 끝의 줄바꿈 하나는 제거되고, 나머지 값은 앞뒤 공백이 없는 16자 이상의 한 줄이어야 합니다. 대화형 터미널에서는 읽기를 거부합니다.
+
+```bash
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --secret-stdin < secret.txt
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --clear
+```
+
+출력에는 `id`, `kind`, `provider`, `enabled`, `has_signing_secret`만 포함되며 webhook 토큰, 경로, URL, 시크릿은 출력되지 않습니다. `--clear`는 시크릿을 제거하고 트리거는 URL 토큰만으로 인증하는 방식으로 돌아갑니다. `trigger-list`는 `SIGNED` 열에 상태를 표시하고, `autopilot get --output json`은 각 트리거의 `has_signing_secret`을 반환합니다.
+
 ## 명령 개요
 
 | 명령 | 용도 |
@@ -567,6 +578,7 @@ CLI 설정 파일에는 사용자를 대신해 Multica에 접근할 수 있는 t
 | | `trigger <id>` | 수동으로 한 번 트리거 | |
 | | `runs <id>` | 실행 기록 확인 | |
 | | `trigger-add/trigger-update/trigger-delete/trigger-rotate-url` | 일정 및 webhook 트리거 관리 | `trigger-add`: `--kind`(`schedule` 또는 `webhook`), `--cron`, `--timezone`(기본값 UTC), `--label` |
+| | `trigger-signing-secret` | webhook 트리거의 HMAC 서명 시크릿 설정 또는 제거 | `--secret-stdin` 또는 `--clear`; 시크릿은 stdin에서만 읽음 |
 | `workspace` | `list/get/create/update/switch` | 워크스페이스 관리. `switch`는 현재 profile의 기본 워크스페이스 설정. 에이전트 실행에서는 `list`에 해당 워크스페이스만 | `create`: `--name`, `--slug`(모두 필수), `--issue-prefix`, `--description`, `--context` / `--context-stdin`. `update`는 slug를 제외한 같은 항목 변경 |
 | | `mcp list/add/update/remove` | 워크스페이스의 MCP 서버 라이브러리를 관리 | 쓰기는 owner/admin 전용. 여기에 추가한 서버는 어떤 에이전트에도 할당되지 않으며 `multica agent mcp add`로 할당합니다. `list`는 이름과 transport만 표시하고, 저장된 항목은 쓰기 전용이라 어떤 역할에도 반환되지 않습니다. `--server-config-file` / `--server-config-stdin`은 토큰이 셸 기록에 남지 않게 합니다 |
 | | `member list/invite <email>` | 멤버 확인 및 초대 전송 | `invite`: `--role`(member 또는 admin, 기본 member) |

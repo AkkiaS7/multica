@@ -435,6 +435,17 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 
 `--clear-event-filters` and `--event-filters-file` cannot be combined. Top-level `null` or an empty array, unknown fields, malformed JSON, and blank event/action names are rejected. These options apply only to webhook triggers; creating one without a filter file accepts all events. See [Autopilots](/autopilots#event-filters) for how incoming events are matched.
 
+### Webhook signing secret [#webhook-signing-secret]
+
+`autopilot trigger-signing-secret` sets the HMAC-SHA256 signing secret of a webhook trigger. The secret is read only from stdin, so it stays out of shell history and the process list; there is no flag that takes it as an argument. One trailing newline is stripped; the remaining value must be a single line of at least 16 characters without leading or trailing whitespace. The command refuses to read from an interactive terminal.
+
+```bash
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --secret-stdin < secret.txt
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --clear
+```
+
+The output contains only `id`, `kind`, `provider`, `enabled`, and `has_signing_secret`; the webhook token, path, URL, and secret are never printed. `--clear` removes the secret, and the trigger falls back to URL-token-only authentication. `trigger-list` shows the state in the `SIGNED` column, and `autopilot get --output json` returns `has_signing_secret` for each trigger.
+
 ## Command overview
 
 | Command | Purpose |
@@ -584,6 +595,7 @@ Migration from CSV parsing: replace `--attachment a,b` with `--attachment a --at
 | | `trigger <id>` | Trigger a run manually | |
 | | `runs <id>` | View run history | |
 | | `trigger-add/trigger-update/trigger-delete/trigger-rotate-url` | Manage schedule and webhook triggers | `trigger-add`: `--kind` (`schedule` or `webhook`), `--cron`, `--timezone` (default UTC), `--label` |
+| | `trigger-signing-secret` | Set or clear a webhook trigger's HMAC signing secret | `--secret-stdin` or `--clear`; the secret is read only from stdin |
 | `workspace` | `list/get/create/update/switch` | Manage workspaces; `switch` sets the current profile's default workspace; in an agent run, `list` shows only its own workspace | `create`: `--name`, `--slug` (both required), `--issue-prefix`, `--description`, `--context` / `--context-stdin`; `update` changes the same fields except the slug |
 | | `mcp list/add/update/remove` | Manage the workspace's MCP server library | Writes are owner/admin. A server added here is assigned to no agent — give it to one with `multica agent mcp add`. `list` shows names and transports only; the stored entry is write-only and never returned. `--server-config-file` / `--server-config-stdin` keep tokens out of shell history |
 | | `member list/invite <email>` | View members, send invites | `invite`: `--role` (member or admin, default member) |
