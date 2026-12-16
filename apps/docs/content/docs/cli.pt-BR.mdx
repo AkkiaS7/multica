@@ -426,6 +426,17 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 
 `--clear-event-filters` e `--event-filters-file` não podem ser combinadas. `null` ou array vazio no nível superior, campos desconhecidos, JSON malformado e nomes de evento/ação em branco são rejeitados. Essas opções aplicam-se apenas a gatilhos de webhook; criar um sem arquivo de filtros aceita todos os eventos. Veja [Automações](/autopilots#event-filters) para saber como eventos recebidos são avaliados.
 
+### Segredo de assinatura do webhook [#webhook-signing-secret]
+
+`autopilot trigger-signing-secret` define o segredo de assinatura HMAC-SHA256 de um gatilho de webhook. O segredo é lido apenas do stdin, então não fica no histórico do shell nem na lista de processos; nenhuma opção o recebe como argumento. Uma quebra de linha final é removida; o valor restante deve ter uma única linha, pelo menos 16 caracteres e nenhum espaço no início ou no fim. O comando se recusa a ler de um terminal interativo.
+
+```bash
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --secret-stdin < secret.txt
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --clear
+```
+
+A saída contém apenas `id`, `kind`, `provider`, `enabled` e `has_signing_secret`; o token, o caminho, a URL do webhook e o segredo nunca são exibidos. `--clear` remove o segredo, e o gatilho volta a autenticar apenas pelo token da URL. `trigger-list` mostra o estado na coluna `SIGNED`, e `autopilot get --output json` retorna `has_signing_secret` para cada gatilho.
+
 ## Visão geral dos comandos
 
 | Comando | Finalidade |
@@ -575,6 +586,7 @@ Migração da análise em CSV: substitua `--attachment a,b` por `--attachment a 
 | | `trigger <id>` | Disparar uma execução manualmente | |
 | | `runs <id>` | Ver histórico de execuções | |
 | | `trigger-add/trigger-update/trigger-delete/trigger-rotate-url` | Gerenciar gatilhos agendados e de webhook | `trigger-add`: `--kind` (`schedule` ou `webhook`), `--cron`, `--timezone` (padrão UTC), `--label` |
+| | `trigger-signing-secret` | Definir ou remover o segredo de assinatura HMAC de um gatilho de webhook | `--secret-stdin` ou `--clear`; o segredo é lido apenas do stdin |
 | `workspace` | `list/get/create/update/switch` | Gerenciar espaços de trabalho; `switch` define o espaço de trabalho padrão do perfil atual; em uma execução de agente, `list` mostra apenas seu próprio espaço de trabalho | `create`: `--name`, `--slug` (ambos obrigatórios), `--issue-prefix`, `--description`, `--context` / `--context-stdin`; `update` altera os mesmos campos exceto o slug |
 | | `mcp list/add/update/remove` | Gerenciar a biblioteca de servidores MCP do espaço de trabalho | Escritas exigem `owner`/`admin`. Um servidor adicionado aqui não fica atribuído a nenhum agente — atribua-o com `multica agent mcp add`. `list` exibe apenas nomes e transportes; a entrada armazenada é somente escrita e nunca é retornada. `--server-config-file` / `--server-config-stdin` mantêm tokens fora do histórico do shell |
 | | `member list/invite <email>` | Ver membros e enviar convites | `invite`: `--role` (`member` ou `admin`, padrão `member`) |

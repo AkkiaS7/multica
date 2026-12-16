@@ -1319,7 +1319,7 @@ delivery and the payload value it saw.
 ### Schedule Triggers
 
 ```bash
-multica autopilot trigger-list <autopilot-id>              # ids, kind, schedule, next run
+multica autopilot trigger-list <autopilot-id>              # ids, kind, schedule, next run, signed
 multica autopilot trigger-list <autopilot-id> --full-id    # canonical UUIDs
 multica autopilot trigger-add <autopilot-id> --cron "0 9 * * 1-5" --timezone "America/New_York"
 multica autopilot trigger-update <autopilot-id> <trigger-id> --enabled=false
@@ -1379,6 +1379,24 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 
 `--clear-event-filters` cannot be combined with `--event-filters-file`. Creation
 without a filter file accepts all events.
+
+### Webhook Signing Secret
+
+Set or clear the HMAC-SHA256 signing secret of a webhook trigger. The secret is
+read only from stdin, so it stays out of shell history and the process list:
+
+```bash
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --secret-stdin < secret.txt
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --clear
+```
+
+One trailing newline is stripped; the remaining value must be a single line of
+at least 16 characters with no leading or trailing whitespace. Reading from an
+interactive terminal is refused. The output (table or `--output json`) contains
+only `id`, `kind`, `provider`, `enabled` and `has_signing_secret`; the webhook
+token, path, URL and the secret are never printed. `--clear` falls back to
+URL-token-only authentication. `trigger-list` shows the state in its `SIGNED`
+column, and `autopilot get --output json` returns `has_signing_secret` per trigger.
 
 ## Squads
 

@@ -112,6 +112,24 @@ var autopilotTriggerRotateURLCmd = &cobra.Command{
 	RunE:  runAutopilotTriggerRotateURL,
 }
 
+var autopilotTriggerSigningSecretCmd = &cobra.Command{
+	Use:   "trigger-signing-secret <autopilot-id> <trigger-id>",
+	Short: "Set or clear the HMAC signing secret of a webhook trigger",
+	Long: `Set or clear the HMAC-SHA256 signing secret of a webhook trigger.
+
+The secret is read only from stdin (--secret-stdin) so it never appears in
+shell history or the process list; there is deliberately no flag that takes
+the secret as an argument. One trailing newline is stripped. Use --clear to
+remove the secret and fall back to URL-token-only authentication.
+
+The output only contains id, kind, provider, enabled and has_signing_secret;
+the webhook token, path, URL and the secret are never printed.`,
+	Example: `  multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --secret-stdin < secret.txt
+  multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --clear`,
+	Args: exactArgs(2),
+	RunE: runAutopilotTriggerSigningSecret,
+}
+
 func init() {
 	autopilotCmd.AddCommand(autopilotListCmd)
 	autopilotCmd.AddCommand(autopilotGetCmd)
@@ -126,6 +144,7 @@ func init() {
 	autopilotCmd.AddCommand(autopilotTriggerUpdateCmd)
 	autopilotCmd.AddCommand(autopilotTriggerDeleteCmd)
 	autopilotCmd.AddCommand(autopilotTriggerRotateURLCmd)
+	autopilotCmd.AddCommand(autopilotTriggerSigningSecretCmd)
 
 	// list
 	autopilotListCmd.Flags().String("status", "", "Filter by status (active, paused)")
@@ -193,6 +212,11 @@ func init() {
 	// trigger-rotate-url — webhook only
 	autopilotTriggerRotateURLCmd.Flags().String("output", "json", "Output format: table or json")
 	autopilotTriggerRotateURLCmd.Flags().BoolP("yes", "y", false, "Skip the interactive confirmation prompt")
+
+	// autopilot trigger-signing-secret
+	autopilotTriggerSigningSecretCmd.Flags().Bool("secret-stdin", false, "Read the new signing secret from stdin (at least 16 characters, one line)")
+	autopilotTriggerSigningSecretCmd.Flags().Bool("clear", false, "Remove the signing secret (disables signature verification)")
+	autopilotTriggerSigningSecretCmd.Flags().String("output", "table", "Output format: table or json")
 
 	// trigger-update
 	autopilotTriggerUpdateCmd.Flags().Bool("enabled", true, "Enable or disable the trigger")
@@ -842,7 +866,7 @@ func runAutopilotTriggerList(cmd *cobra.Command, args []string) error {
 	autopilotActive := strVal(autopilot, "status") == "active"
 
 	fullID, _ := cmd.Flags().GetBool("full-id")
-	headers := []string{"ID", "KIND", "ENABLED", "SCHEDULE", "NEXT_RUN", "LABEL"}
+	headers := []string{"ID", "KIND", "ENABLED", "SCHEDULE", "NEXT_RUN", "SIGNED", "LABEL"}
 	rows := make([][]string, 0, len(triggers))
 	for _, t := range triggers {
 		enabled := "no"
@@ -858,12 +882,21 @@ func runAutopilotTriggerList(cmd *cobra.Command, args []string) error {
 		if tz := strVal(t, "timezone"); schedule != "" && tz != "" {
 			schedule += " (" + tz + ")"
 		}
+		// Signature verification only applies to webhook triggers.
+		signed := ""
+		if strVal(t, "kind") == "webhook" {
+			signed = "no"
+			if v, _ := t["has_signing_secret"].(bool); v {
+				signed = "yes"
+			}
+		}
 		rows = append(rows, []string{
 			displayID(strVal(t, "id"), fullID),
 			strVal(t, "kind"),
 			enabled,
 			schedule,
 			relativeTimestamp(nextRun),
+			signed,
 			strVal(t, "label"),
 		})
 	}

@@ -426,6 +426,17 @@ multica autopilot trigger-update <autopilot-id> <trigger-id> --clear-event-filte
 
 `--clear-event-filters` et `--event-filters-file` ne peuvent pas être combinés. Un fichier dont la valeur racine est `null` ou un tableau vide, ou qui contient des champs inconnus, un JSON invalide ou des noms d'événement/d'action vides ou composés uniquement d'espaces, est refusé. Ces options ne s'appliquent qu'aux déclencheurs webhook ; en créer un sans fichier de filtres accepte tous les événements. Voir [Automatisations](/autopilots#filtres-dévénements) pour la correspondance des événements entrants.
 
+### Secret de signature webhook [#webhook-signing-secret]
+
+`autopilot trigger-signing-secret` définit le secret de signature HMAC-SHA256 d'un déclencheur webhook. Le secret est lu uniquement sur stdin, il n'apparaît donc ni dans l'historique du shell ni dans la liste des processus ; aucune option ne l'accepte en argument. Un saut de ligne final est retiré ; la valeur restante doit tenir sur une ligne, compter au moins 16 caractères et ne pas commencer ni finir par un espace. La commande refuse de lire depuis un terminal interactif.
+
+```bash
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --secret-stdin < secret.txt
+multica autopilot trigger-signing-secret <autopilot-id> <trigger-id> --clear
+```
+
+La sortie contient uniquement `id`, `kind`, `provider`, `enabled` et `has_signing_secret` ; le jeton, le chemin, l'URL du webhook et le secret ne sont jamais affichés. `--clear` supprime le secret, et le déclencheur revient à une authentification par le seul jeton de l'URL. `trigger-list` affiche l'état dans la colonne `SIGNED`, et `autopilot get --output json` renvoie `has_signing_secret` pour chaque déclencheur.
+
 ## Vue d'ensemble des commandes
 
 | Commande | Rôle |
@@ -575,6 +586,7 @@ Migration depuis l'ancien découpage CSV : remplacez `--attachment a,b` par `--a
 | | `trigger <id>` | Déclencher une exécution manuellement | |
 | | `runs <id>` | Afficher l'historique des exécutions | |
 | | `trigger-add/trigger-update/trigger-delete/trigger-rotate-url` | Gérer les déclencheurs de planification et webhook | `trigger-add` : `--kind` (`schedule` ou `webhook`), `--cron`, `--timezone` (UTC par défaut), `--label` |
+| | `trigger-signing-secret` | Définir ou supprimer le secret de signature HMAC d'un déclencheur webhook | `--secret-stdin` ou `--clear` ; le secret est lu uniquement sur stdin |
 | `workspace` | `list/get/create/update/switch` | Gérer les espaces de travail ; `switch` définit l'espace de travail par défaut du profil actuel ; une exécution d'agent ne voit que son propre espace dans `list` | `create` : `--name`, `--slug` (tous deux obligatoires), `--issue-prefix`, `--description`, `--context` / `--context-stdin` ; `update` modifie les mêmes champs, sauf le slug |
 | | `mcp list/add/update/remove` | Gérer la bibliothèque de serveurs MCP de l'espace de travail | Les écritures sont réservées aux propriétaires et administrateurs. Un serveur ajouté ici n'est assigné à aucun agent — attribuez-le à un agent avec `multica agent mcp add`. `list` n'affiche que les noms et les transports ; l'entrée enregistrée est en écriture seule et n'est jamais renvoyée. `--server-config-file` / `--server-config-stdin` gardent les jetons hors de l'historique du shell |
 | | `member list/invite <email>` | Consulter les membres, envoyer des invitations | `invite` : `--role` (member ou admin, member par défaut) |
