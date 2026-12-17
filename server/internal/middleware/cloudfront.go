@@ -30,7 +30,9 @@ func RefreshCloudFrontCookies(signer *auth.CloudFrontSigner) func(http.Handler) 
 			return next
 		}
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if isCookielessClient(r) {
+			// The cookies cover the whole CDN domain, i.e. every workspace's
+			// objects, so a workspace-bound PAT never receives them.
+			if isCookielessClient(r) || IsWorkspaceBoundPAT(r) {
 				next.ServeHTTP(w, r)
 				return
 			}

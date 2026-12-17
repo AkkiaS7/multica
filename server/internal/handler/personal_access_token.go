@@ -178,6 +178,12 @@ func (h *Handler) CreatePersonalAccessToken(w http.ResponseWriter, r *http.Reque
 }
 
 func (h *Handler) ListPersonalAccessTokens(w http.ResponseWriter, r *http.Request) {
+	// Backstop to the router guard: a workspace-bound token must not reach
+	// the user's other credentials.
+	if middleware.IsWorkspaceBoundPAT(r) {
+		writeError(w, http.StatusForbidden, "workspace-scoped tokens cannot manage personal access tokens")
+		return
+	}
 	userID, ok := requireUserID(w, r)
 	if !ok {
 		return
@@ -334,6 +340,12 @@ func (h *Handler) RenewCurrentPersonalAccessToken(w http.ResponseWriter, r *http
 }
 
 func (h *Handler) RevokePersonalAccessToken(w http.ResponseWriter, r *http.Request) {
+	// Backstop to the router guard: a workspace-bound token must not reach
+	// the user's other credentials.
+	if middleware.IsWorkspaceBoundPAT(r) {
+		writeError(w, http.StatusForbidden, "workspace-scoped tokens cannot manage personal access tokens")
+		return
+	}
 	userID, ok := requireUserID(w, r)
 	if !ok {
 		return
