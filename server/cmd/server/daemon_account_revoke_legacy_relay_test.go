@@ -269,26 +269,80 @@ func TestLegacyRelayHandOverKeepsDaemonAccountConsumed(t *testing.T) {
 // the node's consumer for the account existed is not delivered to it (the
 // consumer group starts at "$"). The check when the consumer becomes ready
 // must close the connection.
+//
+// The order is forced explicitly: registration check (account live), then
+// the deletion is recorded, then the readiness check runs. The relay may
+// create the consumer group before the connection is in the hub, so the
+// readiness hook waits for the registration check (which runs after
+// register) instead of relying on goroutine scheduling.
 func TestLegacyRelayDeletionBeforeConsumerReadyClosesDaemon(t *testing.T) {
 	rdb := legacyRelayTestRedis(t)
 	account := newLegacyRelayAccount(t, rdb)
 	publisher, remote := startLegacyRelayPair(t, rdb)
+	const runtimeID = "rt-ready"
 
-	// Published before the remote node consumes the account's stream.
+	// Published before the remote node consumes the account's stream, so the
+	// notice itself never reaches the remote node.
 	publisher.relay.SendToUser(account, realtime.AccountDeletedFrame(account))
 
-	// The registration check still reads the account as live (the deletion
-	// is recorded right after it), so only the readiness check can catch it.
-	var checks atomic.Int32
+	var deleted atomic.Bool
+	registrationChecked := make(chan struct{})
+	var registrationOnce sync.Once
 	remote.daemonHub.SetAccountRevokedCheck(func(_ context.Context, userID string) (bool, error) {
-		n := checks.Add(1)
-		return userID == account && n > 1, nil
+		if userID != account {
+			return false, nil
+		}
+		d := deleted.Load()
+		registrationOnce.Do(func() {
+			if d {
+				t.Error("registration check saw the account deleted; the readiness check would not be exercised")
+			}
+			close(registrationChecked)
+		})
+		return d, nil
 	})
-	conn := dialDaemon(t, remote, account, "rt-ready")
-	expectDaemonClosed(t, conn, "deletion before consumer ready")
-	if checks.Load() < 2 {
-		t.Fatalf("account checks = %d, want the registration and readiness checks", checks.Load())
+
+	type readiness struct{ before, after int }
+	readyDone := make(chan readiness, 1)
+	var readyOnce sync.Once
+	// Replaces the production hook (which only calls RecheckAccount for user
+	// scopes) so the test controls when it runs.
+	remote.hub.SetScopeReadyHook(func(scopeType, scopeID string) {
+		if scopeType != realtime.ScopeUser || scopeID != account {
+			return
+		}
+		readyOnce.Do(func() {
+			select {
+			case <-registrationChecked:
+			case <-time.After(10 * time.Second):
+				t.Error("registration check never ran")
+				close(readyDone)
+				return
+			}
+			// What afterAccountDeletionCommit records before publishing.
+			deleted.Store(true)
+			before := remote.daemonHub.RuntimeConnectionCount(runtimeID)
+			remote.daemonHub.RecheckAccount(scopeID)
+			readyDone <- readiness{before: before, after: remote.daemonHub.RuntimeConnectionCount(runtimeID)}
+		})
+	})
+
+	conn := dialDaemon(t, remote, account, runtimeID)
+
+	var r readiness
+	var ok bool
+	select {
+	case r, ok = <-readyDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the account's consumer never became ready on the remote node")
 	}
+	if !ok {
+		t.FailNow()
+	}
+	if r.before != 1 || r.after != 0 {
+		t.Fatalf("connections before/after the readiness check = %d/%d, want 1/0", r.before, r.after)
+	}
+	expectDaemonClosed(t, conn, "deletion before consumer ready")
 }
 
 // The real sequence with the real account state: the deletion is recorded
