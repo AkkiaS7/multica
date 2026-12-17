@@ -2048,17 +2048,21 @@ func envHasSandbox(env []string) bool {
 
 func mergeEnv(base []string, extra map[string]string) []string {
 	env := make([]string, 0, len(base)+len(extra))
+	unset := prestartUnsetKeys(extra)
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
 		// MULTICA_* in the daemon's own environment is not task context. Drop
 		// the inherited namespace for every backend and append only the values
 		// daemon.go explicitly assembled for this task below.
-		if isFilteredChildEnvKey(key) || strings.HasPrefix(strings.ToUpper(key), "MULTICA_") {
+		if isFilteredChildEnvKey(key) || strings.HasPrefix(strings.ToUpper(key), "MULTICA_") || unset[key] {
 			continue
 		}
 		env = append(env, entry)
 	}
 	for k, v := range extra {
+		if k == PrestartUnsetEnvKey {
+			continue
+		}
 		env = append(env, k+"="+v)
 	}
 	return env

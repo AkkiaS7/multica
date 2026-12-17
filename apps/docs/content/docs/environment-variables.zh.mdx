@@ -306,6 +306,7 @@ API key 与 base URL 都为空时，这一层关闭，不会发出任何上游�
 | `MULTICA_WORKSPACES_ROOT` | `~/multica_workspaces` | 执行工作目录的根目录 |
 | `MULTICA_AGENT_TEMP_BASE` | `/tmp`（Linux/macOS） | 仅适用于 Linux/macOS。每次运行的私有临时目录的父目录；必须是现有、可写的绝对路径，无效值会使运行启动失败，不会回退到 `/tmp`。请选择较短的路径——子工具可能会在其中绑定 AF_UNIX socket；Linux 的 `sun_path` 上限为 108 字节，macOS 为 104 字节 |
 | `MULTICA_CA_BUNDLE` | 空 | CLI 和守护进程连接 API 时额外信任的证书颁发机构（CA）PEM 文件，在系统证书库之外追加；适用于会拦截 TLS 的代理环境。Windows 和 macOS 上还会信任 `SSL_CERT_FILE` 指向的 CA 文件。守护进程会把这个变量传进运行。见[故障排查](/troubleshooting#x509-certificate-signed-by-unknown-authority) |
+| `MULTICA_DAEMON_PRESTART_SCRIPT` | 未设置 | Shell 脚本的绝对路径。守护进程在每次智能体运行以及其他每次启动智能体 CLI 之前执行它（Linux 和 macOS），它设置或取消的环境变量会作用于该进程，智能体的 `custom_env` 仍然优先。覆盖配置项 `prestart_script`。 |
 
 守护进程注入智能体 task 的内部上下文见 [Task 运行时环境](/daemon-runtimes#task-运行时环境)。`MULTICA_REPO_CHECKOUT_MODE` 也属于这类变量：守护进程只在 Linux 和 Windows 的 Codex 运行中把它设为 `isolated`，不需要也无法手动配置。守护进程自身环境里的 `MULTICA_*` 变量不会传进运行，`MULTICA_CA_BUNDLE` 除外。
 
@@ -453,6 +454,7 @@ multica config show
 | `auto_update_check_interval` | `6h` | 检查更新的间隔 |
 | `disable_auto_reload` | 跟随环境 | `true` 让守护进程不再跟随磁盘上被替换的二进制；`false` 清除本地覆盖。与 `disable_auto_update` 分开解析 |
 | `disable_tls_mlkem` | `false` | `true` 让 TLS 握手不再携带后量子密钥交换，用于会丢弃较大握手包的网络；参见[故障排查](/troubleshooting#multica-login-fails-with-a-tls-handshake-timeout)。设置了 `tlsmlkem` 的 `GODEBUG` 优先于它 |
+| `prestart_script` | 未设置 | 守护进程在每次智能体运行和启动智能体 CLI 之前执行的 Shell 脚本，用来设置智能体的环境变量（Linux 和 macOS）；`MULTICA_DAEMON_PRESTART_SCRIPT` 优先于它。会展开 `~/`，`""` 表示清除 |
 | `daemon_log_max_size_mb` | `20` | `daemon.log` 达到多少 MB 时轮转，见[守护进程日志](#daemon-logs) |
 | `daemon_log_max_backups` | `5` | 最多保留几个轮转文件 |
 | `daemon_log_max_age_days` | `30` | 轮转文件保留的天数 |

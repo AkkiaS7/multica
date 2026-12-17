@@ -306,6 +306,7 @@ API key와 base URL이 모두 비어 있으면 이 레이어가 꺼지고 업스
 | `MULTICA_WORKSPACES_ROOT` | `~/multica_workspaces` | 실행용 작업 디렉터리의 루트 |
 | `MULTICA_AGENT_TEMP_BASE` | `/tmp`(Linux/macOS) | Linux/macOS 전용. 실행별 비공개 임시 디렉터리의 상위 디렉터리입니다. 기존의 쓰기 가능한 절대 경로여야 하며, 값이 잘못되면 `/tmp`로 대체하지 않고 실행 시작에 실패합니다. 짧은 경로를 선택하세요. 하위 도구가 그 아래에 AF_UNIX 소켓을 만들 수 있으며 `sun_path` 제한은 Linux에서 108바이트, macOS에서 104바이트입니다 |
 | `MULTICA_CA_BUNDLE` | 비어 있음 | CLI와 데몬이 API에 연결할 때 시스템 인증서 저장소에 더해 신뢰하는 인증 기관(CA) PEM 파일입니다. TLS를 가로채는 프록시 뒤에서 사용합니다. Windows와 macOS에서는 `SSL_CERT_FILE`이 가리키는 CA 파일도 신뢰합니다. 데몬은 이 변수를 실행으로 전달합니다. [문제 해결](/troubleshooting#x509-certificate-signed-by-unknown-authority) 참고 |
+| `MULTICA_DAEMON_PRESTART_SCRIPT` | 설정 안 됨 | 데몬이 에이전트 실행과 그 밖의 에이전트 CLI 시작 전마다 먼저 불러오는 셸 스크립트의 절대 경로입니다(Linux, macOS). 스크립트가 설정하거나 해제한 환경 변수가 해당 프로세스에 적용되며, 에이전트의 `custom_env`가 우선합니다. 설정 키 `prestart_script`보다 우선합니다. |
 
 데몬이 에이전트 작업에 주입하는 내부 컨텍스트는 [작업 런타임 환경](/daemon-runtimes#작업-런타임-환경)을 참고하세요. `MULTICA_REPO_CHECKOUT_MODE`도 여기에 속합니다. 데몬은 Linux와 Windows의 Codex 실행에서만 이 값을 `isolated`로 설정하며, 직접 설정할 수는 없습니다. 데몬 자체 환경의 `MULTICA_*` 변수는 `MULTICA_CA_BUNDLE`을 제외하고 실행으로 전달되지 않습니다.
 
@@ -453,6 +454,7 @@ multica config show
 | `auto_update_check_interval` | `6h` | 업데이트 확인 간격 |
 | `disable_auto_reload` | 환경을 따름 | `true`는 디스크에서 교체된 바이너리 추적을 끔. `false`는 로컬 덮어쓰기를 지움. `disable_auto_update`와 별도로 해석됨 |
 | `disable_tls_mlkem` | `false` | `true`는 TLS 핸드셰이크에서 포스트 양자 키 공유를 뺌. 큰 핸드셰이크를 버리는 네트워크용. [문제 해결](/troubleshooting#multica-login-fails-with-a-tls-handshake-timeout) 참고. `tlsmlkem`을 설정한 `GODEBUG`가 우선함 |
+| `prestart_script` | 설정 안 됨 | 에이전트 실행과 에이전트 CLI 시작 전마다 데몬이 실행해 에이전트 환경 변수를 설정하는 셸 스크립트(Linux, macOS). `MULTICA_DAEMON_PRESTART_SCRIPT`가 우선함. `~/`는 확장되며 `""`로 해제 |
 | `daemon_log_max_size_mb` | `20` | `daemon.log`를 순환할 크기(MB). [데몬 로그](#daemon-logs) 참고 |
 | `daemon_log_max_backups` | `5` | 보관할 순환 파일의 최대 개수 |
 | `daemon_log_max_age_days` | `30` | 순환 파일을 보관할 일수 |

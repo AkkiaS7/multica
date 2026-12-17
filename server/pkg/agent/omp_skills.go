@@ -36,6 +36,7 @@ export default function (pi) {
 // user-level skills. The empty working directory excludes project-specific
 // settings and Multica-assigned skills. No prompt or model request is sent.
 func DiscoverOmpSkills(ctx context.Context, runtimeCmd Command) ([]OmpSkill, error) {
+	ctx = prepareProbeEnv(ctx, runtimeCmd.Path)
 	dir, err := os.MkdirTemp("", "multica-omp-skills-*")
 	if err != nil {
 		return nil, err

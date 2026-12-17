@@ -52,6 +52,7 @@ var configSetSupportedKeys = []string{
 	"auto_update_check_interval",
 	"disable_auto_reload",
 	"disable_tls_mlkem",
+	"prestart_script",
 }
 
 var configSetCmd = &cobra.Command{
@@ -63,7 +64,7 @@ var configSetCmd = &cobra.Command{
 		"daemon_log_max_size_mb, daemon_log_max_backups, daemon_log_max_age_days, " +
 		"heartbeat_interval, agent_timeout, agent_idle_watchdog, agent_tool_watchdog, " +
 		"codex_semantic_inactivity_timeout, codex_handshake_timeout, " +
-		"disable_auto_update, auto_update_check_interval, disable_auto_reload, disable_tls_mlkem, log_level.\n\n" +
+		"disable_auto_update, auto_update_check_interval, disable_auto_reload, disable_tls_mlkem, log_level, prestart_script.\n\n" +
 		"The daemon keys (device_name, runtime_name, workspaces_root, max_concurrent_tasks, " +
 		"poll_interval, ws_claim_poll_interval, heartbeat_interval, agent_timeout, agent_idle_watchdog, agent_tool_watchdog, " +
 		"codex_semantic_inactivity_timeout, codex_handshake_timeout, " +
@@ -85,7 +86,13 @@ var configSetCmd = &cobra.Command{
 		"disable_tls_mlkem 'true' leaves the post-quantum key share out of TLS handshakes " +
 		"for every command and the daemon, including one started at login, for networks " +
 		"that drop large TLS handshakes; a GODEBUG that sets tlsmlkem overrides it. " +
-		"log_level controls daemon logs (debug, info, warn, error). LOG_LEVEL overrides it.",
+		"log_level controls daemon logs (debug, info, warn, error). LOG_LEVEL overrides it.\n\n" +
+		"prestart_script is the path of a shell script the daemon runs before every " +
+		"agent run (MULTICA_PRESTART_CONTEXT=task, in the run's workdir with the task " +
+		"environment) and before any other agent CLI spawn such as detection or model " +
+		"listing (MULTICA_PRESTART_CONTEXT=probe); environment variables it adds, changes " +
+		"or unsets are applied to that process like custom_env, which still wins for " +
+		"runs (env: MULTICA_DAEMON_PRESTART_SCRIPT). Not supported on Windows.",
 	Args: exactArgs(2),
 	RunE: runConfigSet,
 }
@@ -133,6 +140,7 @@ func runConfigShow(cmd *cobra.Command, _ []string) error {
 	fmt.Fprintf(os.Stdout, "%-34s %s\n", "auto_update_check_interval:", valueOrDefault(cfg.AutoUpdateCheckInterval, "(not set)"))
 	fmt.Fprintf(os.Stdout, "%-34s %t\n", "disable_auto_reload:", cfg.DisableAutoReload)
 	fmt.Fprintf(os.Stdout, "%-34s %t\n", "disable_tls_mlkem:", cfg.DisableTLSMLKEM)
+	fmt.Fprintf(os.Stdout, "%-34s %s\n", "prestart_script:", valueOrDefault(cfg.PrestartScript, "(not set)"))
 	return nil
 }
 
@@ -159,6 +167,9 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 	storedValue := value
 	if key == "workspaces_root" {
 		storedValue = cfg.WorkspacesRoot
+	}
+	if key == "prestart_script" {
+		storedValue = cfg.PrestartScript
 	}
 	fmt.Fprintf(os.Stderr, "Set %s = %s\n", key, storedValue)
 	return nil
@@ -303,6 +314,12 @@ func applyConfigSet(cfg *cli.CLIConfig, key, value string) error {
 		if err := assignBool(&cfg.DisableTLSMLKEM, key, value); err != nil {
 			return err
 		}
+	case "prestart_script":
+		path, err := normalizePrestartScriptPath(value)
+		if err != nil {
+			return err
+		}
+		cfg.PrestartScript = path
 	default:
 		return fmt.Errorf("unknown config key %q (supported: %s)", key, joinKeys(configSetSupportedKeys))
 	}

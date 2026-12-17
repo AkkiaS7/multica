@@ -41,6 +41,7 @@ func configureProcessGroup(cmd *exec.Cmd) {
 //
 // An oversized command line (E2BIG) is reported as ErrArgvLimitExceeded.
 func startOwnedProcessTree(cmd *exec.Cmd, _ *slog.Logger) error {
+	applyProbeEnvHook(cmd) // prestart script outside runs
 	return wrapArgvLimitError(cmd.Start())
 }
 

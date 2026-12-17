@@ -146,6 +146,7 @@ func (c Command) exec(ctx context.Context, args ...string) *exec.Cmd {
 	warnLaunchPrefixOverlap(c.Prefix, args, c.logger)
 	cmd := exec.CommandContext(ctx, c.Path, c.Argv(args...)...)
 	cmd.Dir = c.probeDir
+	bindPreparedProbeEnv(ctx, cmd)
 	return newRuntimeCmd(cmd)
 }
 
@@ -353,6 +354,7 @@ func (c Command) execVia(ctx context.Context, choose invocationChooser, lookedUp
 	argv0, cmdArgs := choose(c.Path, lookedUp, c.Argv(args...), logger)
 	cmd := exec.CommandContext(ctx, argv0, cmdArgs...)
 	cmd.Dir = c.probeDir
+	bindPreparedProbeEnv(ctx, cmd)
 	return newRuntimeCmd(cmd), argv0, cmdArgs
 }
 

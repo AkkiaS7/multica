@@ -306,6 +306,7 @@ As variáveis abaixo são lidas no computador que executa seus agentes, e não n
 | `MULTICA_WORKSPACES_ROOT` | `~/multica_workspaces` | Diretório raiz para os diretórios de trabalho das execuções |
 | `MULTICA_AGENT_TEMP_BASE` | `/tmp` (Linux/macOS) | Somente Linux/macOS. Diretório pai para diretórios temporários privados por execução; deve ser um diretório absoluto existente e gravável, e um valor inválido faz o início da execução falhar em vez de recair em `/tmp`. Escolha um caminho curto — ferramentas filhas podem criar sockets AF_UNIX ali, e `sun_path` é limitado a 108 bytes no Linux e 104 no macOS |
 | `MULTICA_CA_BUNDLE` | vazio | Arquivo PEM com autoridades certificadoras (CAs) extras em que a CLI e o daemon confiam nas conexões com a API, além do repositório de certificados do sistema; use atrás de um proxy que intercepta TLS. No Windows e no macOS, o arquivo de CA indicado em `SSL_CERT_FILE` também é confiável. O daemon repassa esta variável às execuções. Veja [Solução de problemas](/troubleshooting#x509-certificate-signed-by-unknown-authority) |
+| `MULTICA_DAEMON_PRESTART_SCRIPT` | não definido | Caminho absoluto de um script shell que o daemon carrega antes de cada execução de agente e de cada outra inicialização de uma CLI de agente (Linux e macOS); as variáveis de ambiente que ele define ou remove são aplicadas a esse processo, e o `custom_env` do agente continua prevalecendo. Substitui a chave de configuração `prestart_script`. |
 
 Para o contexto interno que o daemon injeta nas execuções dos agentes, veja [Ambiente de execução de tarefas](/daemon-runtimes#task-runtime-environment). `MULTICA_REPO_CHECKOUT_MODE` é uma dessas variáveis: o daemon a define como `isolated` apenas para execuções do Codex no Linux e no Windows, e ela não pode ser configurada manualmente. Variáveis `MULTICA_*` no próprio ambiente do daemon não são repassadas às execuções, exceto `MULTICA_CA_BUNDLE`.
 
@@ -459,6 +460,7 @@ Chaves suportadas:
 | `auto_update_check_interval` | `6h` | Intervalo de verificação de atualizações |
 | `disable_auto_reload` | segue o ambiente | `true` impede o daemon de acompanhar um binário substituído em disco; `false` limpa a substituição local. Resolvida separadamente de `disable_auto_update` |
 | `disable_tls_mlkem` | `false` | `true` remove o compartilhamento de chave pós-quântico dos handshakes TLS, para redes que descartam handshakes grandes; veja [Solução de problemas](/troubleshooting#multica-login-fails-with-a-tls-handshake-timeout). Um `GODEBUG` que define `tlsmlkem` tem prioridade |
+| `prestart_script` | não definido | Script shell que o daemon executa antes de cada execução de agente e de cada inicialização de CLI de agente para definir o ambiente do agente (Linux e macOS); `MULTICA_DAEMON_PRESTART_SCRIPT` tem prioridade. `~/` é expandido; `""` limpa |
 | `daemon_log_max_size_mb` | `20` | Tamanho em MB em que `daemon.log` rotaciona; veja [Logs do daemon](#daemon-logs) |
 | `daemon_log_max_backups` | `5` | Número máximo de arquivos de log rotacionados mantidos |
 | `daemon_log_max_age_days` | `30` | Dias durante os quais os arquivos de log rotacionados são mantidos |

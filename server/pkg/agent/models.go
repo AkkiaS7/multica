@@ -215,6 +215,7 @@ const modelCacheRefreshTimeout = 30 * time.Second
 // subcommand (`ccms start q36`) is enumerated as the CLI it actually runs
 // rather than as the wrapper (GH #7046).
 func ListModels(ctx context.Context, providerType string, runtimeCmd Command) (Catalog, error) {
+	ctx = withModelProbePath(ctx, runtimeCmd.Path)
 	// Built-in runtime identities (e.g. "omp") declare their model discovery
 	// strategy in the descriptor. Resolve generically before the protocol-
 	// family switch so no runtime-specific case is needed below. When the
@@ -612,7 +613,7 @@ func cachedDiscoveryWithContext(ctx context.Context, key string, fn func(context
 						delete(modelCacheInflight, key)
 						modelCacheMu.Unlock()
 					}()
-					refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), modelCacheRefreshTimeout)
+					refreshCtx, cancel := context.WithTimeout(prepareModelProbeEnv(context.WithoutCancel(ctx)), modelCacheRefreshTimeout)
 					defer cancel()
 					catalog, err := fn(refreshCtx)
 					if err != nil || len(catalog.Models) == 0 || catalog.Fallback {
@@ -626,7 +627,7 @@ func cachedDiscoveryWithContext(ctx context.Context, key string, fn func(context
 	}
 	modelCacheMu.Unlock()
 
-	catalog, err := fn(ctx)
+	catalog, err := fn(prepareModelProbeEnv(ctx))
 	if err != nil {
 		return Catalog{}, err
 	}

@@ -621,6 +621,7 @@ func New(agentType string, cfg Config) (Backend, error) {
 // CLI the wrapper actually execs, where a bare `ccms --version` would report
 // the wrapper's own and pin the runtime to the wrong compatibility policy.
 func DetectVersion(ctx context.Context, cmd Command) (string, error) {
+	ctx = prepareProbeEnv(ctx, cmd.Path)
 	return detectCLIVersion(ctx, cmd)
 }
 

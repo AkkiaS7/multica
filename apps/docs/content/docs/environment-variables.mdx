@@ -306,6 +306,7 @@ The variables below are read on the computer that runs your agents, not in the A
 | `MULTICA_WORKSPACES_ROOT` | `~/multica_workspaces` | Root directory for run working directories |
 | `MULTICA_AGENT_TEMP_BASE` | `/tmp` (Linux/macOS) | Linux/macOS only. Parent directory for private per-run temp dirs; must be an existing, writable absolute directory, and an invalid value fails run startup instead of falling back to `/tmp`. Pick a short path — child tools may bind AF_UNIX sockets under it, and `sun_path` is limited to 108 bytes on Linux and 104 on macOS |
 | `MULTICA_CA_BUNDLE` | empty | PEM file of extra certificate authorities (CAs) that the CLI and daemon trust for API connections, in addition to the system certificate store; use it behind a TLS-intercepting proxy. On Windows and macOS, the CA file named in `SSL_CERT_FILE` is trusted too. The daemon passes this variable into runs. See [troubleshooting](/troubleshooting#x509-certificate-signed-by-unknown-authority) |
+| `MULTICA_DAEMON_PRESTART_SCRIPT` | unset | Absolute path of a shell script the daemon sources before every agent run and every other agent CLI spawn (Linux and macOS); environment variables it sets or unsets are applied to that process, and an agent's `custom_env` still wins. Overrides the `prestart_script` config key. |
 
 For the internal context that the daemon injects into agent tasks, see [Task runtime environment](/daemon-runtimes#task-runtime-environment). `MULTICA_REPO_CHECKOUT_MODE` is one of these: the daemon sets it to `isolated` only for Codex runs on Linux and Windows, and it cannot be configured by hand. `MULTICA_*` variables in the daemon's own environment are not passed into runs, except `MULTICA_CA_BUNDLE`.
 
@@ -459,6 +460,7 @@ Supported keys:
 | `auto_update_check_interval` | `6h` | Update check interval |
 | `disable_auto_reload` | follows environment | `true` stops the daemon following a binary replaced on disk; `false` clears the local override. Resolved separately from `disable_auto_update` |
 | `disable_tls_mlkem` | `false` | `true` leaves the post-quantum key share out of TLS handshakes, for networks that drop large handshakes; see [Troubleshooting](/troubleshooting#multica-login-fails-with-a-tls-handshake-timeout). A `GODEBUG` that sets `tlsmlkem` overrides it |
+| `prestart_script` | unset | Shell script the daemon runs before every agent run and agent CLI spawn to set the agent's environment (Linux and macOS); `MULTICA_DAEMON_PRESTART_SCRIPT` overrides it. `~/` is expanded; `""` clears it |
 | `daemon_log_max_size_mb` | `20` | Size in MB at which `daemon.log` rotates; see [Daemon logs](#daemon-logs) |
 | `daemon_log_max_backups` | `5` | Maximum number of rotated log files kept |
 | `daemon_log_max_age_days` | `30` | Days rotated log files are kept |
