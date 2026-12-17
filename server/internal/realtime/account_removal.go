@@ -35,6 +35,47 @@ func isAccountDeletedFrame(userID string, raw []byte) bool {
 	return json.Unmarshal(raw, &frame) == nil && frame.Type == EventAccountDeleted && frame.Payload.UserID == userID
 }
 
+// SetAccountDeletedHook installs fn to run whenever this node receives an
+// account's deletion notice, before the account's realtime connections close.
+// The notice reaches every node over the user fanout in every relay mode, so
+// connections held outside this hub (daemon WebSockets) can be closed with
+// it. fn must not block.
+func (h *Hub) SetAccountDeletedHook(fn func(userID string)) {
+	if h == nil {
+		return
+	}
+	if fn == nil {
+		h.onAccountDeleted.Store(nil)
+		return
+	}
+	h.onAccountDeleted.Store(&fn)
+}
+
+// SetScopeReadyHook installs fn to run each time a relay that consumes
+// streams per scope (the legacy Redis relay) starts receiving a scope's
+// messages on this node. Messages published before that point do not reach
+// this node, so a holder of the scope re-checks whatever such a message
+// would have told it. fn must not block.
+func (h *Hub) SetScopeReadyHook(fn func(scopeType, scopeID string)) {
+	if h == nil {
+		return
+	}
+	if fn == nil {
+		h.onScopeReady.Store(nil)
+		return
+	}
+	h.onScopeReady.Store(&fn)
+}
+
+func (h *Hub) notifyScopeReady(scopeType, scopeID string) {
+	if h == nil {
+		return
+	}
+	if fn := h.onScopeReady.Load(); fn != nil {
+		(*fn)(scopeType, scopeID)
+	}
+}
+
 // DisconnectUser closes every connection of userID on this node, sending
 // notice first where the writer is idle. The account's credentials are
 // already refused, so a client cannot reconnect.

@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 
+	"github.com/multica-ai/multica/server/internal/auth"
 	"github.com/multica-ai/multica/server/internal/daemonws"
 	"github.com/multica-ai/multica/server/internal/middleware"
 )
@@ -43,6 +46,15 @@ func (w *rpcResponseCapture) Write(b []byte) (int, error) {
 // set at connect, so the reused handler's per-runtime daemon/workspace checks
 // see the same scope as the HTTP path.
 func (h *Handler) DaemonRPCHandler(ctx context.Context, identity daemonws.ClientIdentity, method string, body json.RawMessage) (int, json.RawMessage, error) {
+	// Same account check the HTTP auth middleware runs on every request: the
+	// connection authenticated before a deletion could have revoked it.
+	if err := checkDaemonConnectionAccount(ctx, identity); err != nil {
+		if errors.Is(err, daemonws.ErrConnectionRevoked) {
+			return http.StatusUnauthorized, json.RawMessage(auth.AccountDeletedBody), err
+		}
+		slog.Error("daemon websocket rpc: account state check failed", "method", method, "error", err)
+		return http.StatusServiceUnavailable, nil, errors.New("failed to verify account access")
+	}
 	switch method {
 	case "tasks.claim":
 		return h.rpcClaimTasks(ctx, identity, body)

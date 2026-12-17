@@ -12,6 +12,8 @@ import (
 	"github.com/multica-ai/multica/server/internal/dbreader"
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/logger"
+	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
 )
@@ -613,6 +615,16 @@ func (h *Handler) UnreadInboxSummary(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get("X-Actor-Source") != "" {
 		wsUUID, ok := parseUUIDOrBadRequest(w, ctxWorkspaceID(r.Context()), "workspace id")
 		if !ok || !h.requireInboxOwnerAccess(w, r, userID, wsUUID) {
+			return
+		}
+		boundWorkspace = wsUUID
+	}
+	// A workspace-bound PAT sees only its own workspace's row, like a task
+	// credential.
+	if pat, ok := middleware.PersonalAccessTokenFromContext(r.Context()); ok && pat.WorkspaceID != "" {
+		wsUUID, err := util.ParseUUID(pat.WorkspaceID)
+		if err != nil {
+			writeError(w, http.StatusForbidden, "token is bound to an invalid workspace")
 			return
 		}
 		boundWorkspace = wsUUID

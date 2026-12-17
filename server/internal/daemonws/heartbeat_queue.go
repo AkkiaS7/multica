@@ -3,6 +3,7 @@ package daemonws
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -106,6 +107,13 @@ func (c *client) processHeartbeat(payload protocol.DaemonHeartbeatRequestPayload
 	// invariant that keeps the HTTP heartbeat from putting a per-call timeout
 	// on PopPending. The natural bound is Redis's own server-side limits.
 	ack, err := handler(context.Background(), c.identity, payload.RuntimeID, payload)
+	if errors.Is(err, ErrConnectionRevoked) {
+		slog.Info("daemon websocket connection revoked on heartbeat",
+			"daemon_id", c.identity.DaemonID,
+			"runtime_id", payload.RuntimeID)
+		c.hub.revoke(c, nil)
+		return
+	}
 	if err != nil {
 		slog.Warn("daemon websocket heartbeat handler failed",
 			"error", err,

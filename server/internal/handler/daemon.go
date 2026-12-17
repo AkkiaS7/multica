@@ -1944,6 +1944,12 @@ func (h *Handler) HandleDaemonWSHeartbeat(ctx context.Context, identity daemonws
 	if lease == nil {
 		return nil, fmt.Errorf("runtime not in connection lease")
 	}
+	// The connection keeps the identity it authenticated with, while the
+	// account's memberships outlive its deletion until the cleanup job runs,
+	// so the membership re-check below cannot catch a deleted account.
+	if err := checkDaemonConnectionAccount(ctx, identity); err != nil {
+		return nil, err
+	}
 	// Defensive consistency assertion only: the workspace scope and lease came
 	// from the same connection-time query. This does not re-authorize against DB.
 	workspaceID := lease.Snapshot().WorkspaceID
@@ -1983,6 +1989,28 @@ func (h *Handler) HandleDaemonWSHeartbeat(ctx context.Context, identity daemonws
 	}
 	ack, _, err := h.processHeartbeat(ctx, runtimeID, req, redisRound)
 	return ack, err
+}
+
+// checkDaemonConnectionAccount refuses a daemon WebSocket connection whose
+// account has been deleted. Deletion revokes the credential the connection
+// authenticated with, but not the open connection itself; this returns
+// daemonws.ErrConnectionRevoked so the hub closes it. Any other error means
+// the account state is unknown and the frame must be refused.
+func checkDaemonConnectionAccount(ctx context.Context, identity daemonws.ClientIdentity) error {
+	principal := identity.PrincipalUserID()
+	if principal == "" {
+		return nil
+	}
+	err := auth.CheckAccountNotDeleted(ctx, principal)
+	if errors.Is(err, auth.ErrAccountDeleted) {
+		slog.Info("daemon websocket: deleted account rejected",
+			"user_id", principal, "daemon_id", identity.DaemonID)
+		return fmt.Errorf("%w: %w", daemonws.ErrConnectionRevoked, err)
+	}
+	if err != nil {
+		return fmt.Errorf("check account state: %w", err)
+	}
+	return nil
 }
 
 // daemonWSMembershipRecheckInterval is how often a WebSocket heartbeat

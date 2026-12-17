@@ -323,6 +323,18 @@ type Hub struct {
 	// Subscription lifecycle hooks. Both can be nil.
 	onFirstSubscriber SubscriptionCallback
 	onLastSubscriber  SubscriptionCallback
+
+	// retained counts holds on scopes from outside the hub's own clients
+	// (see RetainScope). Guarded by mu. A scope is active on this node while
+	// it has a room or a hold.
+	retained map[scopeKey]int
+
+	// onAccountDeleted runs on every node that receives an account's
+	// deletion notice; see SetAccountDeletedHook.
+	onAccountDeleted atomic.Pointer[func(userID string)]
+	// onScopeReady runs when a relay starts receiving a scope's messages on
+	// this node; see SetScopeReadyHook.
+	onScopeReady atomic.Pointer[func(scopeType, scopeID string)]
 }
 
 // NewHub creates a new Hub instance.
@@ -391,6 +403,7 @@ func (h *Hub) removeClient(client *Client) {
 			}
 		}
 	}
+	inactive := h.inactiveLocked(emptied)
 	client.closeSend()
 	cb := h.onLastSubscriber
 	total := len(h.clients)
@@ -399,7 +412,7 @@ func (h *Hub) removeClient(client *Client) {
 	M.DisconnectsTotal.Add(1)
 	M.ActiveConnections.Add(-1)
 	if cb != nil {
-		for _, key := range emptied {
+		for _, key := range inactive {
 			cb(key.Type, key.ID)
 		}
 	}
@@ -439,15 +452,16 @@ func (h *Hub) subscribe(client *Client, scopeType, scopeID string) bool {
 		first = true
 	}
 	room[client] = true
+	activated := first && h.retained[key] == 0
 	cb := h.onFirstSubscriber
 	h.mu.Unlock()
 
 	M.SubscribesTotal(scopeType).Add(1)
 	if first {
 		M.IncRoom(scopeType)
-		if cb != nil {
-			cb(scopeType, scopeID)
-		}
+	}
+	if activated && cb != nil {
+		cb(scopeType, scopeID)
 	}
 	return true
 }
@@ -478,15 +492,16 @@ func (h *Hub) unsubscribe(client *Client, scopeType, scopeID string) bool {
 			emptied = true
 		}
 	}
+	deactivated := emptied && h.retained[key] == 0
 	cb := h.onLastSubscriber
 	h.mu.Unlock()
 
 	M.UnsubscribesTotal(scopeType).Add(1)
 	if emptied {
 		M.DecRoom(scopeType)
-		if cb != nil {
-			cb(scopeType, scopeID)
-		}
+	}
+	if deactivated && cb != nil {
+		cb(scopeType, scopeID)
 	}
 	return true
 }
@@ -497,8 +512,9 @@ func (h *Hub) unsubscribe(client *Client, scopeType, scopeID string) bool {
 func (h *Hub) HasLocalSubscribers(scopeType, scopeID string) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	_, ok := h.rooms[sk(scopeType, scopeID)]
-	return ok
+	key := sk(scopeType, scopeID)
+	_, ok := h.rooms[key]
+	return ok || h.retained[key] > 0
 }
 
 // LocalScopes returns the set of scopes currently active on this node.
@@ -506,9 +522,81 @@ func (h *Hub) HasLocalSubscribers(scopeType, scopeID string) bool {
 func (h *Hub) LocalScopes() []scopeKey {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	out := make([]scopeKey, 0, len(h.rooms))
+	out := make([]scopeKey, 0, len(h.rooms)+len(h.retained))
 	for k := range h.rooms {
 		out = append(out, k)
+	}
+	for k := range h.retained {
+		if _, ok := h.rooms[k]; !ok {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// RetainScope keeps (scopeType, scopeID) active on this node without a
+// realtime client in it, for connections held elsewhere that must still
+// receive the scope's frames over the relay (daemon WebSockets need their
+// account's deletion notice). Holds are counted; each RetainScope is paired
+// with one ReleaseScope. The subscription callbacks fire on the transitions
+// of rooms and holds combined.
+func (h *Hub) RetainScope(scopeType, scopeID string) {
+	if h == nil || scopeType == "" || scopeID == "" {
+		return
+	}
+	key := sk(scopeType, scopeID)
+	h.mu.Lock()
+	if h.retained == nil {
+		h.retained = make(map[scopeKey]int)
+	}
+	h.retained[key]++
+	_, hasRoom := h.rooms[key]
+	activated := h.retained[key] == 1 && !hasRoom
+	cb := h.onFirstSubscriber
+	h.mu.Unlock()
+	if activated && cb != nil {
+		cb(scopeType, scopeID)
+	}
+}
+
+// ReleaseScope drops one RetainScope hold.
+func (h *Hub) ReleaseScope(scopeType, scopeID string) {
+	if h == nil || scopeType == "" || scopeID == "" {
+		return
+	}
+	key := sk(scopeType, scopeID)
+	h.mu.Lock()
+	n := h.retained[key]
+	if n == 0 {
+		h.mu.Unlock()
+		return
+	}
+	deactivated := false
+	if n == 1 {
+		delete(h.retained, key)
+		_, hasRoom := h.rooms[key]
+		deactivated = !hasRoom
+	} else {
+		h.retained[key] = n - 1
+	}
+	cb := h.onLastSubscriber
+	h.mu.Unlock()
+	if deactivated && cb != nil {
+		cb(scopeType, scopeID)
+	}
+}
+
+// inactiveLocked returns the keys among emptied rooms that no hold keeps
+// active. Callers hold mu.
+func (h *Hub) inactiveLocked(emptied []scopeKey) []scopeKey {
+	if len(h.retained) == 0 {
+		return emptied
+	}
+	out := make([]scopeKey, 0, len(emptied))
+	for _, key := range emptied {
+		if h.retained[key] == 0 {
+			out = append(out, key)
+		}
 	}
 	return out
 }
@@ -659,6 +747,9 @@ func (h *Hub) Broadcast(message []byte) {
 // excluding clients in excludeWorkspace and deduping against eventID.
 func (h *Hub) fanoutUser(userID string, message []byte, excludeWorkspace, eventID string) {
 	if isAccountDeletedFrame(userID, message) {
+		if fn := h.onAccountDeleted.Load(); fn != nil {
+			(*fn)(userID)
+		}
 		h.DisconnectUser(userID, message)
 		return
 	}
@@ -701,7 +792,7 @@ func (h *Hub) evictSlow(slow []*Client) {
 	type emptied struct {
 		Type, ID string
 	}
-	var drainedRooms []emptied
+	var drainedRooms, inactive []emptied
 	for _, c := range slow {
 		if !h.clients[c] {
 			continue
@@ -713,6 +804,9 @@ func (h *Hub) evictSlow(slow []*Client) {
 				if len(room) == 0 {
 					delete(h.rooms, key)
 					drainedRooms = append(drainedRooms, emptied{key.Type, key.ID})
+					if h.retained[key] == 0 {
+						inactive = append(inactive, emptied{key.Type, key.ID})
+					}
 				}
 			}
 		}
@@ -731,7 +825,7 @@ func (h *Hub) evictSlow(slow []*Client) {
 		M.DecRoom(r.Type)
 	}
 	if cb != nil {
-		for _, r := range drainedRooms {
+		for _, r := range inactive {
 			cb(r.Type, r.ID)
 		}
 	}

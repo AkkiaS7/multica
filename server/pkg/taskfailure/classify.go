@@ -347,8 +347,12 @@ func classifyAgentErrorText(lower string) Reason {
 	//    OpenCode does not retry EPROTO itself, so the session ends on that
 	//    bare text, which used to land in agent_error.unknown (or
 	//    process_failure with the exit wrapper). See isBunFetchTransportFailure.
+	//    Claude Code's "API Error: Connection dropped (ECONNRESET)" and "No
+	//    internet route" are the same cut from its own client; see
+	//    isClaudeConnectionError.
 	case isPiProviderNetworkError(lower), isCursorProviderNetworkError(lower),
 		isBunFetchTransportFailure(lower), isAntigravityEligibilityEOF(lower),
+		isClaudeConnectionError(lower),
 		// The Antigravity adapter's tag for a provider round trip agy gave up
 		// on partway through a turn: a transport cut, or the generic upstream
 		// NOT_FOUND (code 404) after a tool already finished (#12700). agy
@@ -719,6 +723,48 @@ func isAntigravityEligibilityEOF(lower string) bool {
 // verbatim.
 const AntigravityTransientFailurePrefix = "agy provider request failed mid-turn"
 
+// claudeConnectionErrorRe matches the Claude Code CLI's own messages for a
+// request whose connection was reset or had no route. The CLI's failed result
+// text opens with them, so they start a line of the error (the whole error, or
+// a line after an exit-status wrapper), and they always carry an errno field.
+// The text after the errno depends on whether a gateway is configured:
+//
+//	API Error: Connection dropped (ECONNRESET). Check the gateway set in ANTHROPIC_BASE_URL, then try again.
+//	API Error: Connection dropped (ECONNRESET). A VPN, firewall, or security software can cause this. ...
+//	API Error: No internet route — check your connection or VPN (ENETUNREACH)
+//
+// The line anchor and the errno field keep a local tool's wording ("... failed:
+// API Error: Connection dropped (tool schema request)") out, as bare ECONNRESET
+// is kept out. Callers pass the text through withoutAgentStderr first.
+var claudeConnectionErrorRe = regexp.MustCompile(`(?m)^[ \t]*api error: (?:connection dropped \(e[a-z]+\)|no internet route\b[^\n]*\(e[a-z]+\))`)
+
+// agentStderrMarkerRe finds the "; <backend> stderr: " suffix that
+// withAgentStderr (pkg/agent) appends to a backend's error. Everything after it
+// is the CLI's stderr tail, where a local MCP server or tool can print the same
+// sentences for a failure that never reached the model provider.
+var agentStderrMarkerRe = regexp.MustCompile(`; [a-z0-9_.-]+ stderr: `)
+
+func withoutAgentStderr(lower string) string {
+	if loc := agentStderrMarkerRe.FindStringIndex(lower); loc != nil {
+		return lower[:loc[0]]
+	}
+	return lower
+}
+
+func isClaudeConnectionError(lower string) bool {
+	return claudeConnectionErrorRe.MatchString(withoutAgentStderr(lower))
+}
+
+// legacyClaudeConnectionErrorReasons are the buckets a daemon predating
+// isClaudeConnectionError lands these errors in: unknown for the bare
+// message, process_failure once the CLI's exit-status wrapper is appended, and
+// the pre-MUL-1949 coarse agent_error.
+var legacyClaudeConnectionErrorReasons = map[string]bool{
+	string(ReasonAgentProcessFailure): true,
+	string(ReasonAgentUnknown):        true,
+	"agent_error":                     true,
+}
+
 func isPiProviderNetworkError(lower string) bool {
 	for _, message := range []string{"connection error.", "request timed out."} {
 		if lower == message ||
@@ -909,6 +955,13 @@ func NormalizeDaemonReason(reason, rawError string) Reason {
 	// ahead of transport diagnostics in stderr.
 	if legacyTransportReasons[reason] &&
 		(isBunFetchTransportFailure(lowerError) || isAntigravityEligibilityEOF(lowerError)) &&
+		!hasAnyPrefix(lowerError, legacyEnvironmentPrepareWitnesses...) &&
+		Classify(rawError) == ReasonAgentProviderNetwork {
+		return ReasonAgentProviderNetwork
+	}
+	// Same gap for Claude Code's connection errors, with the same guards as
+	// the Bun rule above.
+	if legacyClaudeConnectionErrorReasons[reason] && isClaudeConnectionError(lowerError) &&
 		!hasAnyPrefix(lowerError, legacyEnvironmentPrepareWitnesses...) &&
 		Classify(rawError) == ReasonAgentProviderNetwork {
 		return ReasonAgentProviderNetwork

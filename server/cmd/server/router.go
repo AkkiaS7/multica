@@ -463,6 +463,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 	if daemonHub == nil {
 		daemonHub = daemonws.NewHub()
 	}
+	wireDaemonAccountRevocation(hub, daemonHub)
 
 	// Initialize storage with S3 as primary, fallback to local
 	var store storage.Storage
@@ -1997,6 +1998,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// against it. Sits in the user-scoped group for that reason: there is
 		// no workspace in the path to gate on.
 		// --- User-scoped routes (no workspace context required) ---
+		// Account-level routes below carry middleware.RejectWorkspaceBoundPAT,
+		// so a workspace-bound PAT cannot act outside its workspace through
+		// them (see middleware/bound_pat.go).
 		r.Get("/api/theme-store/themes", h.ListStoreThemes)
 		r.Get("/api/theme-store/themes/{themeId}/package", h.GetStoreThemePackage)
 		r.Get("/api/theme-store/themes/{themeId}/screenshots/{mode}", h.GetStoreThemeScreenshot)
@@ -2006,35 +2010,35 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// owner behind the run (RequireSelf) or a human credential; the other
 		// account records follow the person who started a run of their own
 		// agent (RequireTrigger).
-		r.With(h.RequireSelf).Patch("/api/me", h.UpdateMe)
-		r.With(handler.RequireHumanActor).Get("/api/me/github/connect", h.MyGitHubConnect)
-		r.With(handler.RequireHumanActor).Delete("/api/me/github", h.DisconnectMyGitHub)
-		r.With(h.RequireTrigger).Patch("/api/me/onboarding", h.PatchOnboarding)
-		r.With(h.RequireTrigger).Post("/api/me/onboarding/complete", h.CompleteOnboarding)
-		r.With(h.RequireTrigger).Post("/api/me/onboarding/cloud-waitlist", h.JoinCloudWaitlist)
-		r.With(h.RequireTrigger).Post("/api/me/whats-new/seen", h.MarkWhatsNewSeen)
-		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/claim", h.ClaimStarPromptShowing)
-		r.With(handler.RequireHumanActor).Post("/api/me/star-prompt/starred", h.MarkStarPromptStarred)
+		r.With(h.RequireSelf, middleware.RejectWorkspaceBoundPAT).Patch("/api/me", h.UpdateMe)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Get("/api/me/github/connect", h.MyGitHubConnect)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Delete("/api/me/github", h.DisconnectMyGitHub)
+		r.With(h.RequireTrigger, middleware.RejectWorkspaceBoundPAT).Patch("/api/me/onboarding", h.PatchOnboarding)
+		r.With(h.RequireTrigger, middleware.RejectWorkspaceBoundPAT).Post("/api/me/onboarding/complete", h.CompleteOnboarding)
+		r.With(h.RequireTrigger, middleware.RejectWorkspaceBoundPAT).Post("/api/me/onboarding/cloud-waitlist", h.JoinCloudWaitlist)
+		r.With(h.RequireTrigger, middleware.RejectWorkspaceBoundPAT).Post("/api/me/whats-new/seen", h.MarkWhatsNewSeen)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/me/star-prompt/claim", h.ClaimStarPromptShowing)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/me/star-prompt/starred", h.MarkStarPromptStarred)
 		// Account deletion (MUL-10578) is for the person themselves, signed in
 		// through a session: the handlers also refuse personal access tokens.
-		r.With(handler.RequireHumanActor).Get("/api/me/deletion/preflight", h.GetAccountDeletionPreflight)
-		r.With(handler.RequireHumanActor).Post("/api/me/deletion/code", h.SendAccountDeletionCode)
-		r.With(handler.RequireHumanActor).Post("/api/me/deletion", h.DeleteAccount)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Get("/api/me/deletion/preflight", h.GetAccountDeletionPreflight)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/me/deletion/code", h.SendAccountDeletionCode)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/me/deletion", h.DeleteAccount)
 		// Credential minting is human-only (MUL-8154): an agent task token
 		// (mat_) authenticates as its owner, so
 		// without this guard a prompt-injected agent could trade its scoped,
 		// short-lived credential for a 30-day session JWT.
-		r.With(handler.RequireHumanActor).Post("/api/cli-token", h.IssueCliToken)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/cli-token", h.IssueCliToken)
 		// The browser half of `multica login --remote`: mints the one-time
 		// code the user pastes into the CLI (MUL-11130). Same human-only rule.
-		r.With(handler.RequireHumanActor, authVerifyRL).Post("/api/cli-login-code", h.CreateCLILoginCode)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT, authVerifyRL).Post("/api/cli-login-code", h.CreateCLILoginCode)
 		// Sliding session renewal for clients that hold the session as a
 		// string (Desktop, mobile). Browsers get theirs re-issued inline by
 		// middleware.Auth and never call this (MUL-7436).
 		r.Post("/api/auth/refresh", h.RefreshSession)
 		r.Post("/api/upload-file", h.UploadFile)
-		r.Post("/api/feedback", h.CreateFeedback)
-		r.With(handler.RequireHumanActor).Post("/api/client-usage", h.UpsertClientUsage)
+		r.With(middleware.RejectWorkspaceBoundPAT).Post("/api/feedback", h.CreateFeedback)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/client-usage", h.UpsertClientUsage)
 
 		// Note (MUL-4309): the generic OpenAI-compatible passthrough endpoints
 		// (POST /api/llm/v1/chat/completions[/stream]) were intentionally
@@ -2066,7 +2070,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 
 		r.Route("/api/workspaces", func(r chi.Router) {
 			r.Get("/", h.ListWorkspaces)
-			r.With(h.RequireSelf).Post("/", h.CreateWorkspace)
+			r.With(h.RequireSelf, middleware.RejectWorkspaceBoundPAT).Post("/", h.CreateWorkspace)
 			r.Route("/{id}", func(r chi.Router) {
 				// Member-level access
 				r.Group(func(r chi.Router) {
@@ -2306,24 +2310,24 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// lark_user_binding row. Identity comes from the session;
 		// the token only proves "this open_id requested binding," and
 		// is combined with the logged-in user to create the mapping.
-		r.With(handler.RequireHumanActor).Post("/api/lark/binding/redeem", h.RedeemLarkBindingToken)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/lark/binding/redeem", h.RedeemLarkBindingToken)
 		// Slack binding-token redemption. Same rationale as Lark: NOT
 		// workspace-scoped because the redeemer hits this before they have any
 		// workspace context — the redemption itself mints their binding row. The
 		// logged-in user (from the session) is bound to the Slack id the token
 		// carries.
-		r.With(handler.RequireHumanActor).Post("/api/slack/binding/redeem", h.RedeemSlackBindingToken)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/slack/binding/redeem", h.RedeemSlackBindingToken)
 		// DingTalk binding redemption is user-scoped for the same reason as
 		// Slack: the token is redeemed before workspace context is selected.
-		r.With(handler.RequireHumanActor).Post("/api/dingtalk/binding/redeem", h.RedeemDingTalkBindingToken)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/dingtalk/binding/redeem", h.RedeemDingTalkBindingToken)
 		// WeCom smart-bot binding-token redemption. Same rationale as
 		// Lark/Slack: the session is the source of truth for the redeemer's
 		// Multica identity; the token only carries the WeCom userid to bind.
-		r.With(handler.RequireHumanActor).Post("/api/wecom/binding/redeem", h.RedeemWecomBindingToken)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/wecom/binding/redeem", h.RedeemWecomBindingToken)
 		// Telegram binding-token redemption. Same rationale: not
 		// workspace-scoped, identity from the session, token proves only
 		// "this Telegram user id requested binding".
-		r.With(handler.RequireHumanActor).Post("/api/telegram/binding/redeem", h.RedeemTelegramBindingToken)
+		r.With(handler.RequireHumanActor, middleware.RejectWorkspaceBoundPAT).Post("/api/telegram/binding/redeem", h.RedeemTelegramBindingToken)
 
 		// Composio integration (MUL-3720). User-scoped (no workspace context):
 		// a connection belongs to a user. These four require a logged-in
@@ -2332,6 +2336,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// see MUL-3843). All return 503 when COMPOSIO_API_KEY is unset.
 		r.Route("/api/integrations/composio", func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
+			r.Use(middleware.RejectWorkspaceBoundPAT)
 			r.Post("/connect/init", h.ComposioConnectInit)
 			r.Get("/toolkits", h.ListComposioToolkits)
 			r.Get("/connections", h.ListComposioConnections)
@@ -2344,6 +2349,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// run's: a task token is not bound to the workspace it would join.
 		r.Group(func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
+			r.Use(middleware.RejectWorkspaceBoundPAT)
 			r.Get("/api/invitations", h.ListMyInvitations)
 			r.Get("/api/invitations/{id}", h.GetMyInvitation)
 			r.Post("/api/invitations/{id}/accept", h.AcceptInvitation)
@@ -2357,10 +2363,10 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// credentials, so the group-wide guard does not change its behavior.
 		r.Route("/api/tokens", func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
-			r.Get("/", h.ListPersonalAccessTokens)
-			r.Post("/", h.CreatePersonalAccessToken)
+			r.With(middleware.RejectWorkspaceBoundPAT).Get("/", h.ListPersonalAccessTokens)
+			r.With(middleware.RejectWorkspaceBoundPAT).Post("/", h.CreatePersonalAccessToken)
 			r.Post("/current/renew", h.RenewCurrentPersonalAccessToken)
-			r.Delete("/{id}", h.RevokePersonalAccessToken)
+			r.With(middleware.RejectWorkspaceBoundPAT).Delete("/{id}", h.RevokePersonalAccessToken)
 		})
 
 		// Public MCP OAuth 2.1 consent & grant management is human-only:
@@ -2368,6 +2374,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// must never approve OAuth clients or list/revoke a user's grants.
 		r.Route("/api/oauth/mcp", func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
+			r.Use(middleware.RejectWorkspaceBoundPAT)
 			r.Get("/client", mcpOAuthService.HandleGetClientInfo)
 			r.Post("/authorize", mcpOAuthService.HandleAuthorize)
 			r.Get("/grants", mcpOAuthService.HandleListGrants)
@@ -2399,6 +2406,7 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 		// rationale.
 		r.Route("/api/cloud-billing", func(r chi.Router) {
 			r.Use(handler.RequireHumanActor)
+			r.Use(middleware.RejectWorkspaceBoundPAT)
 
 			r.Get("/balance", h.GetCloudBillingBalance)
 			r.Get("/transactions", h.ListCloudBillingTransactions)
@@ -3108,7 +3116,9 @@ func NewRouterWithOptions(pool *pgxpool.Pool, hub *realtime.Hub, bus *events.Bus
 				r.Get("/", h.GetNotificationPreferences)
 				r.Patch("/", h.PatchNotificationPreferences)
 				r.Put("/", h.UpdateNotificationPreferences)
-				r.Post("/auto-archive-prompt", h.ResolveAutoArchivePrompt)
+				// Answers the prompt in every workspace of the user, so a
+				// workspace-bound PAT is refused.
+				r.With(middleware.RejectWorkspaceBoundPAT).Post("/auto-archive-prompt", h.ResolveAutoArchivePrompt)
 			})
 		})
 	})
@@ -3451,4 +3461,39 @@ func wecomMetricsOrNil(m *obsmetrics.WecomMetrics) wecom.Metrics {
 		return nil
 	}
 	return m
+}
+
+// wireDaemonAccountRevocation closes a deleted account's daemon WebSockets on
+// every node along with its realtime connections: the deletion revokes the
+// account's credentials, but an open WebSocket keeps the identity it
+// connected with. The deletion notice travels the account's user scope, and
+// the legacy relay only consumes scopes active on a node, so each daemon
+// connection holds its account's user scope active on the realtime hub.
+// The invariant and the paths that keep it per relay mode are documented on
+// daemonws.Hub.DisconnectAccount.
+func wireDaemonAccountRevocation(hub *realtime.Hub, daemonHub *daemonws.Hub) {
+	if hub == nil || daemonHub == nil {
+		return
+	}
+	daemonHub.SetPrincipalHold(&daemonws.PrincipalHold{
+		Retain:  func(userID string) { hub.RetainScope(realtime.ScopeUser, userID) },
+		Release: func(userID string) { hub.ReleaseScope(realtime.ScopeUser, userID) },
+	})
+	hub.SetAccountDeletedHook(daemonHub.DisconnectAccount)
+	// A deletion whose notice was published before this node could receive
+	// it (before a connection registered, or before the legacy relay's
+	// consumer for the account existed) is caught by checking the recorded
+	// account state at those two points.
+	daemonHub.SetAccountRevokedCheck(func(ctx context.Context, userID string) (bool, error) {
+		err := auth.CheckAccountNotDeleted(ctx, userID)
+		if errors.Is(err, auth.ErrAccountDeleted) {
+			return true, nil
+		}
+		return false, err
+	})
+	hub.SetScopeReadyHook(func(scopeType, scopeID string) {
+		if scopeType == realtime.ScopeUser {
+			daemonHub.RecheckAccount(scopeID)
+		}
+	})
 }

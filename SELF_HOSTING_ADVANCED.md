@@ -273,6 +273,37 @@ COMPOSE_PROFILES=collab
 
 Set them together. A secret with no running collab service leaves every editor waiting 8 seconds before it falls back to saving through the API. Run exactly one collab instance: each open doc lives in that one process's memory. Use a secret of its own for every deployment, and rotate it (restarting backend and collab together) whenever it may have leaked. Keep the collab service and the backend's callback port (`COLLAB_CALLBACK_ADDR`) off any network other than the one they share; the Helm chart can enforce that with `collab.networkPolicy.enabled`. A reverse proxy needs a `/collab` route next to `/ws` (see [Reverse Proxy](#reverse-proxy)).
 
+### Docs Site (Optional)
+
+When `DOCS_URL` is set, the frontend serves `/docs` on your own origin by proxying `/docs/*` to it, so the docs match the version you run (in-app help links still point to the public docs site). `docker-compose.selfhost.docs.yml` adds a `docs` service that builds the docs site from this checkout (`Dockerfile.docs`) and runs it without publishing a port. Layer it on top of the Compose files your deployment already uses (for example `docker-compose.selfhost.yml`, plus `docker-compose.selfhost.build.yml` if you build from source), and set `DOCS_URL=http://docs:3000` in `.env`.
+
+**If you run Compose with `-f` flags** (as the `make selfhost*` targets do), add the docs file to the same list. The `make` targets do not include it, so run Compose directly:
+
+```bash
+# Enable (and after updating the checkout, to rebuild the docs)
+docker compose -f docker-compose.selfhost.yml [-f docker-compose.selfhost.build.yml] \
+  -f docker-compose.selfhost.docs.yml up -d --build
+
+# Disable: remove the docs service, delete DOCS_URL from .env, then start
+# again with your original list
+docker compose -f docker-compose.selfhost.yml [-f ...] -f docker-compose.selfhost.docs.yml rm -sf docs
+docker compose -f docker-compose.selfhost.yml [-f ...] up -d
+```
+
+Stopping with a list that leaves out the docs file (for example `make selfhost-stop`) leaves the `docs` container running; include the docs file or add `--remove-orphans`.
+
+**If you use `COMPOSE_FILE` in `.env`**, append the docs file to the value you already have instead of replacing it, then run `docker compose up -d --build`:
+
+```bash
+# before: COMPOSE_FILE=docker-compose.selfhost.yml:docker-compose.selfhost.build.yml
+COMPOSE_FILE=docker-compose.selfhost.yml:docker-compose.selfhost.build.yml:docker-compose.selfhost.docs.yml
+DOCS_URL=http://docs:3000
+```
+
+To disable it, run `docker compose rm -sf docs`, then remove the docs file from `COMPOSE_FILE` and delete `DOCS_URL` before `docker compose up -d`. Do not unset `COMPOSE_FILE` entirely: without it (and without `-f`), Compose reads the development `docker-compose.yml` instead.
+
+The image is built locally and is not pulled from a registry; `--build` rebuilds it after you update the checkout so the docs match the release you run.
+
 ### Private CA Certificates (Optional)
 
 The backend checks the TLS certificates of the HTTPS services it calls against
@@ -617,6 +648,35 @@ REMOTE_API_URL=http://localhost:8080 pnpm start
 
 In production, put a reverse proxy in front of both the backend and frontend to handle TLS and routing.
 
+### Auth rate limiting behind a proxy
+
+The auth endpoints enforce per-IP limits even without Redis (an in-memory
+limiter is used when `REDIS_URL` is unset). On a proxied deployment, set
+`RATE_LIMIT_TRUSTED_PROXIES` to the verified CIDRs of the proxies on the auth
+route. Otherwise all clients behind the same proxy share its quota. Direct
+backend connections can leave the variable empty.
+
+The backend sees the client address only through `X-Forwarded-For`, so the
+auth requests must reach it from a proxy you trust, with that header set from
+the verified client IP:
+
+- **Separate-domain layout** (API on its own hostname, as in the examples
+  below): the ingress already sends `/auth/` straight to the backend. Trust
+  only the ingress's backend-facing address, such as a single IPv4 `/32`.
+- **Single-domain layout**: by default the ingress sends `/auth/` to the
+  frontend, which forwards it to the backend, so the backend's immediate peer
+  is the frontend. Route the auth API (`POST /auth/*`) from the ingress
+  directly to the backend, as in the single-domain Caddy example below, and
+  trust the ingress's backend-facing address. The `GET /auth/callback` page
+  stays on the frontend.
+
+Caddy's `reverse_proxy` sets `X-Forwarded-For` from the connecting client by
+default. When there are additional trusted proxy hops, verify the complete
+header chain and the immediate peer seen by the backend. Recheck the addresses
+after recreating the proxy. To verify the setup, confirm that a second client
+can still request and redeem a code after the first client reaches its
+send-code limit.
+
 ### Caddy (Recommended)
 
 **Single-domain layout** — frontend and backend served on the same hostname (this is what `docker-compose.selfhost.yml` defaults to):
@@ -629,6 +689,16 @@ multica.example.com {
         reverse_proxy localhost:8080 {
             flush_interval -1
         }
+    }
+
+    # Auth API straight to the backend, so its per-IP rate limits see the
+    # client address (see "Auth rate limiting behind a proxy")
+    @multica_auth {
+        method POST
+        path /auth/*
+    }
+    handle @multica_auth {
+        reverse_proxy localhost:8080
     }
 
     # Everything else → frontend

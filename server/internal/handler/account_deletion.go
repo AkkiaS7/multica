@@ -785,8 +785,8 @@ func (h *Handler) commitAccountDeletion(ctx context.Context, userID pgtype.UUID,
 
 // afterAccountDeletionCommit makes the committed deletion take effect
 // everywhere at once: every node refuses the account's session tokens, the
-// token caches drop the revoked tokens, and every realtime connection of the
-// account closes.
+// token caches drop the revoked tokens, and every realtime and daemon
+// connection of the account closes.
 func (h *Handler) afterAccountDeletionCommit(ctx context.Context, userID string, commit accountDeletionCommit) {
 	auth.ActiveAccountStates().MarkDeleted(ctx, userID)
 	for _, hash := range commit.patHashes {
@@ -795,6 +795,8 @@ func (h *Handler) afterAccountDeletionCommit(ctx context.Context, userID string,
 	for _, hash := range commit.daemonTokenHashes {
 		h.DaemonTokenCache.Invalidate(ctx, hash)
 	}
+	// account:deleted also closes the account's daemon connections on every
+	// node (realtime.Hub.SetAccountDeletedHook, wired in the router).
 	// workspace_ids lets the live-editing service drop the account's editors
 	// in each workspace now rather than when the cleanup removes the
 	// memberships (cmd/server/collab_listeners.go).
