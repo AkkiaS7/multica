@@ -1205,6 +1205,8 @@ func runDaemonForeground(cmd *cobra.Command) error {
 		overrides.AutoUpdateCheckInterval = autoUpdateOverride
 	}
 
+	setupDaemonPrestart(fileCfg, logger)
+
 	cfg, err := daemon.LoadConfig(overrides)
 	if err != nil {
 		return err

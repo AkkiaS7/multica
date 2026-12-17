@@ -90,6 +90,9 @@ func RunCollectQuiet(ctx context.Context, env []string, idleGrace time.Duration,
 	// Command.exec, not exec.CommandContext: launch.go owns process construction so
 	// a custom runtime's fixed_args prefix cannot be dropped (GH #7046). A zero
 	// Command has no prefix, which is what a bare path argument means here.
+	if !isTaskLaunchEnv(env) {
+		ctx = prepareProbeEnv(ctx, execPath)
+	}
 	return RunCollectQuietCmd(ctx, Command{Path: execPath}.exec(ctx, args...), env, idleGrace, complete)
 }
 

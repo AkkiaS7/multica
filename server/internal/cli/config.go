@@ -188,6 +188,12 @@ type CLIConfig struct {
 	// intentionally local-only (it is never sent to the server) because the
 	// path is a property of this machine, not of the shared profile.
 	ProfileCommandOverrides map[string]string `json:"profile_command_overrides,omitempty"`
+
+	// PrestartScript is the absolute path of a shell script the daemon runs
+	// before every agent run; the environment changes it makes are layered
+	// onto the agent like custom_env. Empty = disabled.
+	// MULTICA_DAEMON_PRESTART_SCRIPT overrides it.
+	PrestartScript string `json:"prestart_script,omitempty"`
 }
 
 // BackendOverrides holds per-backend configuration overrides. Each field is

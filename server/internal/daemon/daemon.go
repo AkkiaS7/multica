@@ -10061,6 +10061,12 @@ func (d *Daemon) runTask(ctx context.Context, task Task, provider string, slot i
 	if task.Agent != nil {
 		agentCustomEnv = task.Agent.CustomEnv
 	}
+	// The prestart script's environment joins custom_env here (custom_env
+	// wins); a failing script fails the run.
+	agentCustomEnv, err = applyPrestartScript(ctx, env.WorkDir, agentEnv, agentCustomEnv, taskLog)
+	if err != nil {
+		return TaskResult{}, asEnvironmentSetupFailure(err)
+	}
 	layerCustomEnvAndHermesHome(agentEnv, agentCustomEnv, env.HermesHome, d.logger)
 	// Inject Lark auth sidecar env vars AFTER custom_env so agent settings
 	// cannot override the loopback proxy address, ephemeral CA, or token.

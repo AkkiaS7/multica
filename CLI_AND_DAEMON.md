@@ -433,6 +433,7 @@ Daemon behavior is configured via flags or environment variables:
 | Device name | `--device-name` | `MULTICA_DAEMON_DEVICE_NAME` | hostname |
 | Runtime name | `--runtime-name` | `MULTICA_AGENT_RUNTIME_NAME` | `Local Agent` |
 | Workspaces root | — | `MULTICA_WORKSPACES_ROOT` | `~/multica_workspaces` |
+| Agent environment prestart script | — | `MULTICA_DAEMON_PRESTART_SCRIPT` | unset (config key `prestart_script`; see below) |
 | GC enabled | — | `MULTICA_GC_ENABLED` | `true` (set `false`/`0` to disable) |
 | GC scan interval | — | `MULTICA_GC_INTERVAL` | `2h` |
 | GC TTL (terminal issues, archived chats, doc discussions, merged branches) | — | `MULTICA_GC_TTL` | `24h` |
@@ -453,6 +454,85 @@ Daemon behavior is configured via flags or environment variables:
 | GC Hermes session TTL (per-conversation `state.db`) | — | `MULTICA_GC_HERMES_SESSION_TTL` | `336h` (14d; set `0` to disable) |
 | GC task temp legacy TTL (pre-lock `multica-task-*`) | — | `MULTICA_GC_TASK_TEMP_LEGACY_TTL` | `0` (disabled; set a duration to opt in) |
 | Extra TLS CA bundle | — | `MULTICA_CA_BUNDLE` | empty (PEM file of extra CAs trusted in addition to the system store for CLI and daemon API TLS; on Windows and macOS `SSL_CERT_FILE` is trusted too; forwarded into agent runs) |
+
+#### Agent environment prestart script
+
+A local shell script the daemon runs before **every agent run**, for agent
+credentials and settings (`ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, model
+names, ...) that change often, or for per-run side effects such as reporting:
+
+```bash
+# ~/.config/prestart.sh — any POSIX sh script; keep it chmod 600
+echo "starting run $MULTICA_TASK_ID"
+export ANTHROPIC_AUTH_TOKEN=...
+export ANTHROPIC_BASE_URL=https://...
+
+multica config set prestart_script ~/.config/prestart.sh   # per profile; "" disables
+```
+
+- **How it runs**: `/bin/sh` sources the script in the run's working directory,
+  with stdin from `/dev/null` and the task environment (`MULTICA_TASK_ID`,
+  `MULTICA_WORKSPACE_ID`, ...) on top of the daemon's own. When that shell exits
+  — at the end of the script or at an `exit` part-way through — the daemon reads
+  back its environment. The script needs no special shape.
+- **What reaches the agent**: the difference between the environment the script
+  got and the one it ended with. Added and changed variables are layered onto
+  the agent environment like the agent's `custom_env`, and removed ones
+  (`unset NAME`) are dropped from it. The agent's `custom_env` wins over the
+  script. Variables the daemon owns (`HOME`, `PATH`, `MULTICA_*`, ...) are
+  skipped, the same blocklist as `custom_env`. Only environment variables carry
+  over: `cd`, `ulimit`, shell functions and the like do not affect the agent.
+- **Every run**: edits apply to the next run with no daemon restart, and a
+  variable you remove from the script is gone from the next run. Works the same
+  under `multica daemon autostart` (systemd / launchd), where the daemon itself
+  only has `PATH`.
+- **Outside runs**: every other agent CLI operation of the daemon — detection
+  at startup, the periodic version refresh, model listing, DSH profile probing
+  — runs the script once at its start, before the operation's own timeout
+  begins. All agent CLI processes that operation starts (for example OpenCode's
+  `--version` then `models`, or a fallback command after a failed first try)
+  share that one result: each of them sees the variables the script exported,
+  and the script's other side effects have already happened before the first
+  one starts. The next operation runs the script again, so edits apply without
+  a daemon restart; only an edit made while an operation is in progress does
+  not reach that operation's later processes. Both model cache windows count
+  from when the cache entry was written: within 15 minutes, model listing
+  serves the cached list without starting a process or running the script;
+  from 15 to 30 minutes, it returns the cached list and, if no refresh is
+  already running for that entry, starts one in the background, which runs
+  the script first. Static model catalogs never run it. The result applies to
+  those processes only, never to the daemon itself. There is no task
+  environment (no `MULTICA_TASK_ID` and the like, even if the daemon was
+  started from a task shell) and the script runs in your home directory. If
+  the operation is cancelled, the script is stopped with it. A failure or
+  timeout is logged as a warning and the operation continues with the
+  daemon's own environment and its full timeout.
+- **Known limitation**: the OpenClaw config discovery the daemon runs while
+  preparing an OpenClaw task (`openclaw config ...`, `openclaw agents list`)
+  uses the daemon's own environment and does not get the script's result.
+  The OpenClaw run itself does.
+- **`MULTICA_PRESTART_CONTEXT`** is `task` before an agent run and `probe`
+  otherwise, so the script can skip side effects such as reporting for probes:
+  `if [ "$MULTICA_PRESTART_CONTEXT" = task ]; then report_run "$MULTICA_TASK_ID"; fi`.
+  Avoid the `test && cmd` form as the script's last command: when the test is
+  false it leaves exit status 1, which fails the run (or, for a probe, discards
+  the script's environment).
+- **Output and failures**: the daemon never records the script's
+  stdout/stderr — not in the agent's stream, not in the daemon log, not in
+  the error sent to the server. The daemon log notes only how many bytes
+  were discarded; to see the output, run the script yourself or redirect it
+  inside the script. A non-zero exit, a run longer than 10s, a missing file,
+  or a script that `exec`s away fails the run as `environment_prepare_failed`;
+  the error names only the exit status, the timeout or the cancellation; the
+  10s limit applies to the script's shell exiting, so a background process
+  still holding its output does not turn a successful run into a timeout. On a
+  timeout, a cancelled run, or a normal exit, every background process still
+  in the script's process group is stopped too; a process that leaves the
+  group (for example with `setsid`) is not. The "prestart script applied"
+  log line lists variable names, never values.
+- Precedence: `MULTICA_DAEMON_PRESTART_SCRIPT` env > `prestart_script` config.
+  The path is local only and never comes from the server. Linux and macOS
+  only; Windows is not supported.
 
 #### Workspace garbage collection
 

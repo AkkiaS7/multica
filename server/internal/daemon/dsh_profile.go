@@ -357,6 +357,9 @@ func provisionDshMulticaProfile(ctx context.Context, dshPath string, logger *slo
 	if len(specs) == 0 {
 		return nil
 	}
+	// The prestart script runs once, with the caller's cancellation and
+	// before the install's own deadline starts.
+	pluginEnv := prestartProbeEnv(ctx, dshPath, dshPluginEnv())
 	ctx, cancel := context.WithTimeout(ctx, dshProvisionTimeout)
 	defer cancel()
 
@@ -370,7 +373,9 @@ func provisionDshMulticaProfile(ctx context.Context, dshPath string, logger *slo
 		if dshMulticaProfilePresent() {
 			return lastErr
 		}
-		output, err := processtree.CombinedOutput(ctx, dshProvisionCommand(dshPath, spec), 5*time.Second)
+		cmd := dshProvisionCommand(dshPath, spec)
+		cmd.Env = pluginEnv
+		output, err := processtree.CombinedOutput(ctx, cmd, 5*time.Second)
 		switch {
 		case err == nil && dshMulticaProfilePresent():
 			logger.Info("installed the DSH runtime profile",

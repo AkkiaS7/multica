@@ -1296,7 +1296,10 @@ func execOpenclawCLI(ctx context.Context, bin string, args ...string) (string, e
 	// alongside the error: annotateOpenclawJSONError reads it, and the typed
 	// timeout sentinel is what lets the daemon classify a local stall
 	// structurally.
-	raw, stderrOut, _, err := agent.RunCollectQuiet(ctx, os.Environ(), 0, openclawOutputComplete(args), bin, args...)
+	// OpenClaw config discovery is not covered by the daemon's prestart
+	// script: it may run in the preparation helper process, which has no
+	// prestart configuration, so it uses the daemon environment on every path.
+	raw, stderrOut, _, err := agent.RunCollectQuiet(agent.WithoutProbeEnv(ctx), os.Environ(), 0, openclawOutputComplete(args), bin, args...)
 	stdout := string(raw)
 	if err != nil {
 		stderrMsg := strings.TrimSpace(stderrOut)
