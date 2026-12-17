@@ -648,6 +648,35 @@ REMOTE_API_URL=http://localhost:8080 pnpm start
 
 In production, put a reverse proxy in front of both the backend and frontend to handle TLS and routing.
 
+### Auth rate limiting behind a proxy
+
+The auth endpoints enforce per-IP limits even without Redis (an in-memory
+limiter is used when `REDIS_URL` is unset). On a proxied deployment, set
+`RATE_LIMIT_TRUSTED_PROXIES` to the verified CIDRs of the proxies on the auth
+route. Otherwise all clients behind the same proxy share its quota. Direct
+backend connections can leave the variable empty.
+
+The backend sees the client address only through `X-Forwarded-For`, so the
+auth requests must reach it from a proxy you trust, with that header set from
+the verified client IP:
+
+- **Separate-domain layout** (API on its own hostname, as in the examples
+  below): the ingress already sends `/auth/` straight to the backend. Trust
+  only the ingress's backend-facing address, such as a single IPv4 `/32`.
+- **Single-domain layout**: by default the ingress sends `/auth/` to the
+  frontend, which forwards it to the backend, so the backend's immediate peer
+  is the frontend. Route the auth API (`POST /auth/*`) from the ingress
+  directly to the backend, as in the single-domain Caddy example below, and
+  trust the ingress's backend-facing address. The `GET /auth/callback` page
+  stays on the frontend.
+
+Caddy's `reverse_proxy` sets `X-Forwarded-For` from the connecting client by
+default. When there are additional trusted proxy hops, verify the complete
+header chain and the immediate peer seen by the backend. Recheck the addresses
+after recreating the proxy. To verify the setup, confirm that a second client
+can still request and redeem a code after the first client reaches its
+send-code limit.
+
 ### Caddy (Recommended)
 
 **Single-domain layout** — frontend and backend served on the same hostname (this is what `docker-compose.selfhost.yml` defaults to):
@@ -660,6 +689,16 @@ multica.example.com {
         reverse_proxy localhost:8080 {
             flush_interval -1
         }
+    }
+
+    # Auth API straight to the backend, so its per-IP rate limits see the
+    # client address (see "Auth rate limiting behind a proxy")
+    @multica_auth {
+        method POST
+        path /auth/*
+    }
+    handle @multica_auth {
+        reverse_proxy localhost:8080
     }
 
     # Everything else → frontend
