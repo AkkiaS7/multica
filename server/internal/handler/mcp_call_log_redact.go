@@ -40,44 +40,40 @@ func (h *Handler) redactHiddenMCPCallLogTargets(w http.ResponseWriter, r *http.R
 		return pgtype.UUID{Bytes: id, Valid: true}, true
 	}
 
-	var docIDs, issueIDs, projectIDs, commentIDs []pgtype.UUID
-	seen := map[pgtype.UUID]bool{}
-	add := func(list *[]pgtype.UUID, id pgtype.UUID) {
-		if id.Valid && !seen[id] {
-			seen[id] = true
-			*list = append(*list, id)
-		}
-	}
+	// Each kind is deduplicated on its own: a failed call can record any
+	// UUID the caller typed under any target kind, so one ID may appear as
+	// several kinds on a page and must be checked as each of them.
+	var docIDs, issueIDs, projectIDs, commentIDs uuidSet
 	for _, row := range rows {
 		switch row.TargetType {
 		case "doc":
 			if id, ok := parse(row.TargetID); ok {
-				add(&docIDs, id)
+				docIDs.add(id)
 			}
 		case "project":
 			if id, ok := parse(row.TargetID); ok {
-				add(&projectIDs, id)
+				projectIDs.add(id)
 			}
 		case "comment":
 			if id, ok := parse(row.TargetID); ok {
-				add(&commentIDs, id)
+				commentIDs.add(id)
 			}
 		}
-		add(&issueIDs, row.IssueID)
+		issueIDs.add(row.IssueID)
 	}
 
 	// commentIssue maps each comment target that still exists in this
 	// workspace to its issue, whose visibility then decides the comment's.
 	commentIssue := map[pgtype.UUID]pgtype.UUID{}
-	if len(commentIDs) > 0 {
-		comments, err := h.Queries.ListCommentIssueIDsInWorkspace(ctx, db.ListCommentIssueIDsInWorkspaceParams{WorkspaceID: wsUUID, Ids: commentIDs})
+	if len(commentIDs.ids) > 0 {
+		comments, err := h.Queries.ListCommentIssueIDsInWorkspace(ctx, db.ListCommentIssueIDsInWorkspaceParams{WorkspaceID: wsUUID, Ids: commentIDs.ids})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to load MCP logs")
 			return false
 		}
 		for _, c := range comments {
 			commentIssue[c.ID] = c.IssueID
-			add(&issueIDs, c.IssueID)
+			issueIDs.add(c.IssueID)
 		}
 	}
 
@@ -87,8 +83,8 @@ func (h *Handler) redactHiddenMCPCallLogTargets(w http.ResponseWriter, r *http.R
 	}
 
 	visibleDocs := map[pgtype.UUID]bool{}
-	if len(docIDs) > 0 {
-		docs, err := h.Queries.ListDocVisibilityByIDs(ctx, db.ListDocVisibilityByIDsParams{WorkspaceID: wsUUID, Ids: docIDs})
+	if len(docIDs.ids) > 0 {
+		docs, err := h.Queries.ListDocVisibilityByIDs(ctx, db.ListDocVisibilityByIDsParams{WorkspaceID: wsUUID, Ids: docIDs.ids})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to load MCP logs")
 			return false
@@ -98,8 +94,8 @@ func (h *Handler) redactHiddenMCPCallLogTargets(w http.ResponseWriter, r *http.R
 		}
 	}
 	visibleIssues := map[pgtype.UUID]bool{}
-	if len(issueIDs) > 0 {
-		issues, err := h.Queries.ListIssueProjectIDsInWorkspace(ctx, db.ListIssueProjectIDsInWorkspaceParams{WorkspaceID: wsUUID, Ids: issueIDs})
+	if len(issueIDs.ids) > 0 {
+		issues, err := h.Queries.ListIssueProjectIDsInWorkspace(ctx, db.ListIssueProjectIDsInWorkspaceParams{WorkspaceID: wsUUID, Ids: issueIDs.ids})
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "failed to load MCP logs")
 			return false
@@ -109,7 +105,7 @@ func (h *Handler) redactHiddenMCPCallLogTargets(w http.ResponseWriter, r *http.R
 		}
 	}
 	visibleProjects := map[pgtype.UUID]bool{}
-	for _, id := range projectIDs {
+	for _, id := range projectIDs.ids {
 		p, err := h.Queries.GetProjectInWorkspace(ctx, db.GetProjectInWorkspaceParams{ID: id, WorkspaceID: wsUUID})
 		if err != nil {
 			if isNotFound(err) {
@@ -184,6 +180,9 @@ func (h *Handler) redactHiddenMCPCallLogTargets(w http.ResponseWriter, r *http.R
 			logs[i].IssueID = nil
 			logs[i].IssueIdentifier = ""
 			logs[i].Summary = ""
+			// The idempotency key is caller-chosen text and can name the
+			// target as well.
+			logs[i].IdempotencyKey = ""
 			// Error text can name the target (a not-found selector).
 			logs[i].ErrorMessage = ""
 		}
@@ -216,11 +215,33 @@ func (h *Handler) mcpCallLogCommentVisible(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return false, false
 	}
-	hiddenIssues, err := h.hiddenIssueIDs(r, hidden, []pgtype.UUID{comment.IssueID})
+	issues, err := h.Queries.ListIssueProjectIDsInWorkspace(r.Context(), db.ListIssueProjectIDsInWorkspaceParams{
+		WorkspaceID: parseUUID(workspaceID),
+		Ids:         []pgtype.UUID{comment.IssueID},
+	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to load MCP logs")
 		return false, false
 	}
-	_, isHidden := hiddenIssues[comment.IssueID]
-	return !isHidden, true
+	if len(issues) == 0 {
+		return false, true
+	}
+	return hidden.CanSeeProject(issues[0].ProjectID), true
+}
+
+// uuidSet collects distinct valid UUIDs in insertion order.
+type uuidSet struct {
+	ids  []pgtype.UUID
+	seen map[pgtype.UUID]bool
+}
+
+func (s *uuidSet) add(id pgtype.UUID) {
+	if !id.Valid || s.seen[id] {
+		return
+	}
+	if s.seen == nil {
+		s.seen = map[pgtype.UUID]bool{}
+	}
+	s.seen[id] = true
+	s.ids = append(s.ids, id)
 }

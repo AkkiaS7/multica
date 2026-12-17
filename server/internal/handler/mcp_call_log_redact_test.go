@@ -107,7 +107,7 @@ func TestMCPCallLogsHideTargetsReaderCannotSee(t *testing.T) {
 			ID: id, WorkspaceID: parseUUID(ws), UserID: parseUUID(alice), AuthType: "pat",
 			TokenName: "t", TokenPrefix: "mul_x", ClientName: "client", ToolName: e.tool, ActionKind: "read",
 			Status: status, TargetType: e.targetType, TargetID: e.targetID, IssueID: issueID, Summary: e.summary,
-			IssueIdentifier: e.identifier, ErrorMessage: e.errMsg,
+			IssueIdentifier: e.identifier, ErrorMessage: e.errMsg, IdempotencyKey: "key-" + e.summary,
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -133,7 +133,7 @@ func TestMCPCallLogsHideTargetsReaderCannotSee(t *testing.T) {
 
 	for _, l := range list(admin, "workspace") {
 		e := ids[l.ID]
-		redacted := l.TargetID == "" && l.IssueID == nil && l.Summary == "" && l.IssueIdentifier == "" && l.ErrorMessage == ""
+		redacted := l.TargetID == "" && l.IssueID == nil && l.Summary == "" && l.IssueIdentifier == "" && l.ErrorMessage == "" && l.IdempotencyKey == ""
 		if e.adminSees == redacted {
 			t.Errorf("admin view of %s %s: target=%q issue=%v summary=%q, want visible=%v", e.tool, e.targetType, l.TargetID, l.IssueID, l.Summary, e.adminSees)
 		}
@@ -145,7 +145,7 @@ func TestMCPCallLogsHideTargetsReaderCannotSee(t *testing.T) {
 	// failed ones.
 	for _, l := range list(alice, "me") {
 		e := ids[l.ID]
-		if l.Summary != e.summary || l.TargetID != e.targetID || l.IssueIdentifier != e.identifier || l.ErrorMessage != e.errMsg {
+		if l.Summary != e.summary || l.TargetID != e.targetID || l.IssueIdentifier != e.identifier || l.ErrorMessage != e.errMsg || l.IdempotencyKey != "key-"+e.summary {
 			t.Errorf("own log %s %s redacted: %+v", l.ToolName, l.TargetType, l)
 		}
 	}
@@ -177,5 +177,100 @@ func TestMCPCallLogsHideTargetsReaderCannotSee(t *testing.T) {
 	}
 	if n := byComment(admin, "workspace", liveComment); n != 1 {
 		t.Errorf("admin found %d logs by a live comment id, want 1", n)
+	}
+}
+
+// A failed call records whatever UUID the caller typed, under the kind of the
+// tool it called. The same ID logged as two kinds on one page must still be
+// checked as each kind: a doc lookup by an issue's ID must not hide the issue
+// call from an admin, and an issue lookup by a doc's ID must not reveal a doc
+// the reader has since lost access to.
+func TestMCPCallLogsCheckEachTargetKindSeparately(t *testing.T) {
+	ctx := context.Background()
+	ws := dbfx.Workspace(t, "mcp log kinds", "mcp-log-kinds-"+uuid.NewString())
+	alice := dbfx.User(t, "Alice", "alice-mcpkind-"+uuid.NewString()+"@example.test")
+	bob := dbfx.User(t, "Bob", "bob-mcpkind-"+uuid.NewString()+"@example.test")
+	admin := dbfx.User(t, "Admin", "admin-mcpkind-"+uuid.NewString()+"@example.test")
+	dbfx.Member(t, ws, alice, "member")
+	dbfx.Member(t, ws, bob, "member")
+	dbfx.Member(t, ws, admin, "admin")
+
+	openIssue := dbfx.Issue(t, "Public audit target", testutil.Cols{"workspace_id": ws})
+	var doc DocResponse
+	req := newRequestAs(bob, "POST", "/api/docs", map[string]any{"title": "Board draft", "visibility": "workspace"})
+	req.Header.Set("X-Workspace-ID", ws)
+	testutil.Call(t, testHandler.CreateDoc, req).Want(http.StatusCreated).JSON(&doc)
+	t.Cleanup(func() {
+		dbfx.Exec(t, "DELETE FROM doc_version WHERE doc_id=$1", doc.ID)
+		dbfx.Exec(t, "DELETE FROM doc WHERE id=$1", doc.ID)
+	})
+	// Alice read the doc while it was shared; Bob has made it private since.
+	dbfx.Exec(t, "UPDATE doc SET visibility='private', owner_id=$2 WHERE id=$1", doc.ID, bob)
+	// Alice read an issue of a private project she has since left.
+	project := dbfx.Project(t, "Merger", testutil.Cols{"workspace_id": ws, "visibility": "private"})
+	secretIssue := dbfx.Issue(t, "Secret merger issue", testutil.Cols{"workspace_id": ws, "project_id": project})
+
+	type entry struct {
+		name                                         string
+		tool, targetType, targetID, issueID, summary string
+		status                                       string
+	}
+	// Oldest first: each successful call is followed by a failed call that
+	// names the same ID as another kind, so the failed one is read first.
+	entries := []entry{
+		{"issue read", "get_issue", "issue", openIssue, openIssue, "Public audit target", "ok"},
+		{"doc lookup by issue id", "get_doc", "doc", openIssue, "", "", "error"},
+		{"doc read", "get_doc", "doc", doc.ID, "", "Board draft", "ok"},
+		{"issue lookup by doc id", "get_issue", "issue", doc.ID, doc.ID, "", "error"},
+		{"private issue read", "get_issue", "issue", secretIssue, secretIssue, "Secret merger issue", "ok"},
+		{"doc lookup by private issue id", "get_doc", "doc", secretIssue, "", "", "error"},
+	}
+	byID := map[string]entry{}
+	for _, e := range entries {
+		id := dbid.NewV7()
+		if _, err := testHandler.Queries.InsertMCPCallLog(ctx, db.InsertMCPCallLogParams{
+			ID: id, WorkspaceID: parseUUID(ws), UserID: parseUUID(alice), AuthType: "pat",
+			TokenName: "t", TokenPrefix: "mul_x", ClientName: "client", ToolName: e.tool, ActionKind: "read",
+			Status: e.status, TargetType: e.targetType, TargetID: e.targetID, IssueID: parseUUIDOrInvalid(e.issueID),
+			Summary: e.summary,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		byID[uuidToString(id)] = e
+	}
+	t.Cleanup(func() { dbfx.Exec(t, "DELETE FROM mcp_call_log WHERE workspace_id=$1", ws) })
+
+	list := func(user, scope string) map[string]MCPCallLogResponse {
+		token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": user, "exp": time.Now().Add(time.Hour).Unix()}).SignedString(auth.JWTSecret())
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := testutil.WithHeaders(testutil.JSONRequest(http.MethodGet, "/api/mcp/logs?scope="+scope, nil),
+			"X-Workspace-ID", ws, "Authorization", "Bearer "+token)
+		serve := middleware.Auth(testHandler.Queries, nil, nil)(middleware.RequireWorkspaceMember(testHandler.Queries)(http.HandlerFunc(testHandler.ListMCPCallLogs)))
+		var resp ListMCPCallLogsResponse
+		testutil.Call(t, serve.ServeHTTP, req).Want(http.StatusOK).JSON(&resp)
+		if len(resp.Logs) != len(entries) {
+			t.Fatalf("%s logs = %d, want %d", scope, len(resp.Logs), len(entries))
+		}
+		out := map[string]MCPCallLogResponse{}
+		for _, l := range resp.Logs {
+			out[byID[l.ID].name] = l
+		}
+		return out
+	}
+
+	// The admin still sees the call on the public issue.
+	adminView := list(admin, "workspace")
+	if l := adminView["issue read"]; l.TargetID != openIssue || l.IssueID == nil || l.Summary != "Public audit target" {
+		t.Errorf("admin view of the public issue call redacted: %+v", l)
+	}
+	// Alice no longer sees what she lost access to.
+	own := list(alice, "me")
+	if l := own["doc read"]; l.TargetID != "" || l.Summary != "" {
+		t.Errorf("own log of a doc now private to someone else not redacted: %+v", l)
+	}
+	if l := own["private issue read"]; l.TargetID != "" || l.IssueID != nil || l.Summary != "" {
+		t.Errorf("own log of an issue in a project she left not redacted: %+v", l)
 	}
 }
