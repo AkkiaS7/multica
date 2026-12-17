@@ -63,6 +63,60 @@ func TestProbeEnvAppliesOnlyOutsideTaskRuns(t *testing.T) {
 	}
 }
 
+// A pooled (warm) Codex/Claude child carries its task values through the task
+// env file: PreparePooledChildEnv moves MULTICA_TASK_ID out of the static env
+// and leaves MULTICA_TASK_ENV_FILE. Its start must still count as a task
+// launch, or the probe hook would run the script again in probe context and
+// overwrite the assembled task env (including same-named custom_env).
+func TestProbeEnvSkipsColdAndWarmTaskLaunches(t *testing.T) {
+	var calls atomic.Int32
+	installTestPreparer(t, func(context.Context, string) (ProbeEnvDiff, bool) {
+		calls.Add(1)
+		return ProbeEnvDiff{Set: map[string]string{"HOOKED": "probe"}}, true
+	})
+	for _, key := range []string{"MULTICA_TASK_ID", TaskEnvFileEnv, "HOOKED"} {
+		t.Setenv(key, "")
+		os.Unsetenv(key)
+	}
+	run := func(env []string) string {
+		t.Helper()
+		cmd := NewCommand("/bin/sh", nil).exec(context.Background(), "-c", `printf %s "${HOOKED-UNSET}"`)
+		cmd.Env = env
+		out, err := outputOwned(cmd, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(out)
+	}
+	taskEnv := map[string]string{"MULTICA_TASK_ID": "t1", "HOOKED": "task"}
+
+	if got := run(buildEnv(taskEnv)); got != "task" {
+		t.Fatalf("cold task launch HOOKED = %q, want task", got)
+	}
+	warm := PreparePooledChildEnv(taskEnv, filepath.Join(t.TempDir(), "task-env.json"), "")
+	if _, ok := warm["MULTICA_TASK_ID"]; ok {
+		t.Fatal("pooled child env unexpectedly kept MULTICA_TASK_ID; test no longer covers the warm path")
+	}
+	if got := run(buildEnv(warm)); got != "task" {
+		t.Fatalf("warm task launch HOOKED = %q, want task", got)
+	}
+	if n := calls.Load(); n != 0 {
+		t.Fatalf("preparer ran %d times for task launches, want 0", n)
+	}
+	if got := run(nil); got != "probe" {
+		t.Fatalf("probe spawn HOOKED = %q, want probe", got)
+	}
+	// A daemon started from a warm task shell inherits a task env file path
+	// of its own; that alone does not make a spawn a task launch.
+	t.Setenv(TaskEnvFileEnv, "/inherited/task-env.json")
+	if got := run(nil); got != "probe" {
+		t.Fatalf("probe with the daemon's inherited task env file HOOKED = %q, want probe", got)
+	}
+	if n := calls.Load(); n != 2 {
+		t.Fatalf("preparer calls = %d, want 2", n)
+	}
+}
+
 // Review round 3: the script runs before the probe's own deadline exists, so
 // a script slower than the whole version budget still leaves the CLI its
 // full budget — both when it succeeds and when it times out.

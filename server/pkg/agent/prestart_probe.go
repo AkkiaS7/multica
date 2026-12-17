@@ -179,14 +179,23 @@ func applyProbeEnvHook(cmd *exec.Cmd) {
 	}
 }
 
-// isTaskLaunchEnv reports a MULTICA_TASK_ID the daemon assembled for a task.
-// A value equal to the daemon's own inherited one (a daemon started from
-// inside a task shell) does not count.
+// taskLaunchEnvKeys mark an environment the daemon assembled for a task: a
+// cold launch carries MULTICA_TASK_ID directly, while a pooled (warm) provider
+// child gets its per-task values through TaskEnvFileEnv instead, because
+// PreparePooledChildEnv strips the volatile task keys from its static env.
+var taskLaunchEnvKeys = []string{"MULTICA_TASK_ID", TaskEnvFileEnv}
+
+// isTaskLaunchEnv reports an env the daemon assembled for a task. A value
+// equal to the daemon's own inherited one (a daemon started from inside a
+// task shell) does not count.
 func isTaskLaunchEnv(env []string) bool {
-	inherited, hasInherited := os.LookupEnv("MULTICA_TASK_ID")
-	for _, kv := range env {
-		if id, ok := strings.CutPrefix(kv, "MULTICA_TASK_ID="); ok && (!hasInherited || id != inherited) {
-			return true
+	for _, key := range taskLaunchEnvKeys {
+		inherited, hasInherited := os.LookupEnv(key)
+		prefix := key + "="
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, prefix); ok && (!hasInherited || v != inherited) {
+				return true
+			}
 		}
 	}
 	return false

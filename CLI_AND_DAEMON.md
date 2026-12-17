@@ -513,7 +513,10 @@ multica config set prestart_script ~/.config/prestart.sh   # per profile; "" dis
   The OpenClaw run itself does.
 - **`MULTICA_PRESTART_CONTEXT`** is `task` before an agent run and `probe`
   otherwise, so the script can skip side effects such as reporting for probes:
-  `[ "$MULTICA_PRESTART_CONTEXT" = task ] && report_run "$MULTICA_TASK_ID"`.
+  `if [ "$MULTICA_PRESTART_CONTEXT" = task ]; then report_run "$MULTICA_TASK_ID"; fi`.
+  Avoid the `test && cmd` form as the script's last command: when the test is
+  false it leaves exit status 1, which fails the run (or, for a probe, discards
+  the script's environment).
 - **Output and failures**: the daemon never records the script's
   stdout/stderr — not in the agent's stream, not in the daemon log, not in
   the error sent to the server. The daemon log notes only how many bytes
