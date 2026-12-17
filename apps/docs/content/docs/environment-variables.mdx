@@ -108,7 +108,7 @@ SMTP takes priority over Resend whenever `SMTP_HOST` is non-empty.
 | `SMTP_USERNAME` | empty | Username; leave empty for anonymous relays |
 | `SMTP_PASSWORD` | empty | Password |
 | `SMTP_FROM_EMAIL` | falls back to `RESEND_FROM_EMAIL` | Envelope From and message From |
-| `SMTP_TLS` | `starttls` | `implicit`, `smtps`, or `ssl` means implicit TLS; port 465 enables it automatically |
+| `SMTP_TLS` | `implicit` on port `465`, `starttls` otherwise | `implicit`, `smtps`, or `ssl` starts TLS on connect. An explicit `starttls` overrides the port default and upgrades only if the relay offers STARTTLS |
 | `SMTP_TLS_INSECURE` | `false` | Skips certificate verification; trusted internal networks only |
 | `SMTP_EHLO_NAME` | hostname | EHLO/FQDN required by strict relays |
 
@@ -182,6 +182,7 @@ Use `ATTACHMENT_DOWNLOAD_MODE=proxy` when the endpoint — an internal MinIO, fo
 | `REDIS_URL` | empty | The one connection URL used by all Redis-backed features, including shared rate limiting, realtime events, channel WebSocket leases, and token caches |
 | `REDIS_CLUSTER_MODE` | `false` | Forces the Redis Cluster client, including for a single configuration endpoint; cluster mode requires database 0 and `REALTIME_RELAY_MODE=sharded` |
 | `REDIS_DISABLE_CLIENT_NAME` | `false` | Set `true` when a managed Redis blocks `CLIENT SETNAME` |
+| `MULTICA_TASK_MESSAGE_SLOW_FLUSH_INTERVAL` | `2s` | How often daemons report the live transcript of a run nobody has open; runs someone has open and chat replies stay at `150ms`. Needs `REDIS_URL`; set `150ms` to keep every run live |
 | `RATE_LIMIT_AUTH` | `5` | Per-IP requests per minute to send a verification code or start Google sign-in |
 | `RATE_LIMIT_AUTH_VERIFY` | `20` | Per-IP code verifications per minute |
 | `RATE_LIMIT_INVITATION_ACTOR_10M` | `10` | Workspace invitations each inviter may create per 10-minute sliding window; `0` disables this gate |
@@ -263,6 +264,8 @@ This group configures server-side assist generation, such as conversation titles
 
 `MULTICA_LLM_DISABLE_THINKING` is for gateways whose models spend a reasoning ("thinking") pass that dominates the latency budget of the assist calls. When set to `true` (or `1`), the server adds `chat_template_kwargs: {"enable_thinking": false}` to every request body; gateways that forward the field — vLLM/sglang-style deployments and some GLM/Qwen-style LiteLLM routes — then skip the thinking pass. Standard OpenAI endpoints reject unknown body fields, so only enable this when your upstream accepts it. GPT-5.6-family models and GPT-6 Luna already get `reasoning_effort: none` on the follow-up questions request. Chat auto-titling sends no reasoning field; this switch affects it only when the configured upstream accepts `chat_template_kwargs`. Accepted values are `true`/`false` and `1`/`0` (case-insensitive); anything else fails startup. The startup log reports the effective state alongside the retry policy.
 
+DeepSeek's official API needs no extra setting. DeepSeek models think by default, so when `MULTICA_LLM_BASE_URL` points at `api.deepseek.com` (for example `https://api.deepseek.com`), the server adds `thinking: {"type": "disabled"}` to every request on its own. No other upstream — OpenAI included — receives this field. A gateway or relay in front of DeepSeek is not detected and keeps its current request shape.
+
 Two features use this layer, and each one sends chat content to the endpoint you configure:
 
 - **Chat auto-titling** — the first user message of a new chat session, sent verbatim. Attachments are never included.
@@ -285,10 +288,10 @@ The variables below are read on the computer that runs your agents, not in the A
 | `MULTICA_AGENT_RUNTIME_NAME` | `Local Agent` | Runtime display name |
 | `MULTICA_DAEMON_POLL_INTERVAL` | `30s` | Run polling interval when no wake event arrives |
 | `MULTICA_DAEMON_WS_CLAIM_POLL_INTERVAL` | `3m` | Upper bound for healthy WebSocket claim safety polls, configured independently of `MULTICA_DAEMON_POLL_INTERVAL`; downward jitter makes the normal default `2m30s`–`2m45s`, while old servers and uncertain claims retain the ordinary poll interval |
-| `MULTICA_DAEMON_HEARTBEAT_INTERVAL` | `15s` | Heartbeat interval |
+| `MULTICA_DAEMON_HEARTBEAT_INTERVAL` | `15s` | Base heartbeat interval. The server can lengthen the interval between fallback HTTP batches, but cannot shorten it |
 | `MULTICA_DAEMON_MAX_CONCURRENT_TASKS` | `20` | Concurrent run ceiling per daemon |
 | `MULTICA_AGENT_TIMEOUT` | `0` | Absolute time limit per run; `0` means no limit |
-| `MULTICA_AGENT_IDLE_WATCHDOG` | `2h` | Silence ceiling with no output and no tool execution; `0` disables the watchdog entirely; silence during a Codex `clock.sleep` (capped at `12h`) only counts once the sleep ends or its announced end passes |
+| `MULTICA_AGENT_IDLE_WATCHDOG` | `2h` | Silence ceiling with no output and no tool execution; `0` disables the watchdog entirely; silence during a Codex `clock.sleep` (capped at `12h`) only counts once the sleep ends or its announced end passes; a Claude Code run stays open without output while a background task it started (`run_in_background`, a background agent, Monitor) is still running or its report has not yet been handled, and that wait counts as silence |
 | `MULTICA_AGENT_TOOL_WATCHDOG` | same as `MULTICA_AGENT_IDLE_WATCHDOG` | Silence ceiling for a single tool call; set it only to give tools more room than the model gets, `0` never force-stops a tool call. Cursor background shells stay in flight until their owned processes exit; at this boundary the daemon stops those processes and gives Cursor a fresh watchdog budget to produce its terminal result. If process ownership or cleanup cannot be verified, the ordinary run-cancellation policy applies |
 | `MULTICA_OPENCODE_IDLE_WATCHDOG` | `10m` | OpenCode-specific silence threshold |
 | `MULTICA_CODEX_SEMANTIC_INACTIVITY_TIMEOUT` | larger of idle and tool budgets, or `10m` when the daemon watchdog is off | Codex semantic-silence threshold. Codex's timer cannot see whether a tool is running. When `MULTICA_AGENT_IDLE_WATCHDOG` is `0`, Codex keeps its own `10m` default unless this variable is set. During a Codex `clock.sleep` (capped at `12h`) it waits until the announced end plus up to `1m`, and at least this threshold from the sleep's start. |
@@ -322,7 +325,7 @@ The daemon periodically cleans up run directories, repository caches, session re
 |---|---|---|
 | `MULTICA_GC_ENABLED` | `true` | Set to `false` or `0` to turn the whole cleanup loop off |
 | `MULTICA_GC_INTERVAL` | `2h` | Time between cleanup passes; the first pass runs about 30 seconds after the daemon starts |
-| `MULTICA_GC_TTL` | `24h` | How long after an issue enters the `done` or `closed` category, a chat session is archived, or an open issue's clean branch is merged into the remote default branch, its run directories are removed |
+| `MULTICA_GC_TTL` | `24h` | Retention since the last update for issues in the `done` or `closed` category and archived chats. For doc discussions and merged branches on open issues, count from the end of the last run |
 | `MULTICA_GC_COMPLETED_TASK_TTL` | `14d` | How long after completion managed issue-run directories, or only `codex-home` for local-directory runs, are removed. Local runs retain daemon logs, output, and externally stored sessions; homes with local session history stay. `0` disables this expiry |
 | `MULTICA_GC_UNCHANGED_CHECKOUT_TTL` | `24h` | How long after completion an open issue's clean, read-only `workdir/<repo>` checkout stays before only the checkout is removed (retaining `logs/` and `output/`); `0` disables this early cleanup |
 | `MULTICA_GC_IDLE_CHAT_CHECKOUT_TTL` | `7d` | How long an active chat session's clean, pushed `workdir/<repo>` checkout stays idle before only the checkout is removed (retaining chat metadata and history); `0` keeps it |

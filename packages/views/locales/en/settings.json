@@ -1912,7 +1912,7 @@
   },
   "channels": {
     "breadcrumb": "Breadcrumb",
-    "add": "Add messaging channel",
+    "empty": "No messaging channels connected",
     "connect": "Connect",
     "disconnect": "Disconnect",
     "open": "Open",
@@ -2616,6 +2616,7 @@
         "list_docs": "List docs",
         "get_doc": "Get doc",
         "list_agents_and_squads": "List agents & squads",
+        "list_members": "List members",
         "create_issue": "Create issue",
         "update_issue": "Update issue",
         "add_comment": "Add comment",
