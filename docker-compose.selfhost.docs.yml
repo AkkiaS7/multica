@@ -1,0 +1,27 @@
+# Optional: serve the docs site (apps/docs) from this deployment.
+#
+# Add this file to the Compose files the deployment already uses, and point
+# the frontend at the docs service with DOCS_URL=http://docs:3000 in .env.
+# With -f flags:
+#
+#   docker compose -f docker-compose.selfhost.yml [-f <other overrides>] \
+#     -f docker-compose.selfhost.docs.yml up -d --build
+#
+# With COMPOSE_FILE in .env, append it to the existing list, e.g.
+#
+#   COMPOSE_FILE=docker-compose.selfhost.yml:docker-compose.selfhost.docs.yml
+#
+# The frontend proxies /docs/* to DOCS_URL when it handles a request, so the
+# docs are served under the app's own origin and no port is published here.
+# The image is built from this checkout (Dockerfile.docs); --build rebuilds it
+# after the checkout is updated. See "Docs Site (Optional)" in
+# SELF_HOSTING_ADVANCED.md, including how to turn it off.
+
+services:
+  docs:
+    image: multica-docs:local
+    build:
+      context: .
+      dockerfile: Dockerfile.docs
+    pull_policy: build
+    restart: unless-stopped
