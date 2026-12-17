@@ -1005,3 +1005,10 @@ JOIN thread t ON t.id = c.id
 WHERE c.id <> @comment_id
   AND c.author_type = 'member'
   AND c.deleted_at IS NULL;
+
+-- name: ListCommentIssueIDsInWorkspace :many
+-- Comment -> issue for the comments of @ids that still exist (not deleted)
+-- in this workspace.
+SELECT id, issue_id FROM comment
+WHERE workspace_id = sqlc.arg('workspace_id') AND id = ANY(sqlc.arg('ids')::uuid[])
+  AND deleted_at IS NULL;
