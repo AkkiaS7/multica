@@ -1,0 +1,65 @@
+# Build context for Dockerfile.docs (BuildKit uses this file instead of the
+# root .dockerignore). Keep it in step with .dockerignore; only the app
+# allowlist and the SELF_HOSTING_AI.md exception differ.
+
+# Dependencies
+node_modules
+.pnpm-store
+
+# Build outputs
+.next
+dist
+server/bin
+server/tmp
+
+# Git
+.git
+.gitignore
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# IDE
+.idea
+.vscode
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test
+e2e/test-results
+coverage
+
+# Docs
+/docs/
+*.md
+
+# Included by apps/docs/content/docs/self-hosting-ai.mdx.
+!/SELF_HOSTING_AI.md
+
+# Dockerfile.docs needs its workspace and root dependency patch inputs.
+# Default-exclude other app files so they do not enter the build context.
+/apps/*
+!/apps/docs/
+!/apps/mobile
+/apps/mobile/*
+!/apps/mobile/patches
+!/apps/mobile/patches/**
+# The rules above that exclude local files only match at the context root;
+# keep the docs workspace's own local config and build output out too
+# (Next.js standalone would copy .env files into the image).
+/apps/docs/.env
+/apps/docs/.env.*
+/apps/docs/node_modules
+/apps/docs/.next
+/apps/docs/.source
+
+# Repository-only tooling
+/.github/
+/deploy/
+/scripts/

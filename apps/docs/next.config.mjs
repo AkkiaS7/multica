@@ -4,6 +4,9 @@ const withMDX = createMDX();
 
 /** @type {import('next').NextConfig} */
 const config = {
+  // Standalone output for the self-host docs image (Dockerfile.docs sets
+  // STANDALONE=true, the same switch as apps/web).
+  ...(process.env.STANDALONE === "true" ? { output: "standalone" } : {}),
   reactStrictMode: true,
   // Otherwise `next dev` writes a generic apps/docs/AGENTS.md; agent guidance
   // lives in the root AGENTS.md.

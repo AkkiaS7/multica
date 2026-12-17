@@ -1,0 +1,86 @@
+# Docs site (apps/docs) as a standalone Next.js server, for self-hosted
+# deployments that serve /docs from their own frontend: the web frontend
+# proxies /docs/* to this container when DOCS_URL is set. See
+# docker-compose.selfhost.docs.yml and SELF_HOSTING_ADVANCED.md.
+#
+# Build context rules live in Dockerfile.docs.dockerignore. Node is pinned to
+# the same patch as Dockerfile.web; bump both files together.
+
+# --- Dependencies ---
+FROM node:22.23.4-alpine AS deps
+
+WORKDIR /app
+
+COPY pnpm-lock.yaml pnpm-workspace.yaml package.json turbo.json .npmrc ./
+COPY apps/docs/package.json apps/docs/
+# postinstall runs fumadocs-mdx, which reads apps/docs/source.config.ts and
+# the lib/ modules it imports.
+COPY apps/docs/source.config.ts apps/docs/source.config.ts
+COPY apps/docs/lib/ apps/docs/lib/
+# Root pnpm patchedDependencies is read even without the mobile workspace.
+COPY apps/mobile/patches/ apps/mobile/patches/
+COPY patches/ patches/
+COPY packages/core/package.json packages/core/
+COPY packages/ui/package.json packages/ui/
+COPY packages/tsconfig/package.json packages/tsconfig/
+COPY packages/eslint-config/package.json packages/eslint-config/
+COPY packages/vitest-setup/package.json packages/vitest-setup/
+
+RUN corepack enable && \
+    PNPM_VERSION="$(node -p 'require("./package.json").packageManager')" && \
+    corepack prepare "$PNPM_VERSION" --activate
+RUN pnpm install --frozen-lockfile --filter "@multica/docs..."
+
+# --- Build ---
+FROM node:22.23.4-alpine AS builder
+
+WORKDIR /app
+
+COPY package.json ./
+RUN corepack enable && \
+    PNPM_VERSION="$(node -p 'require("./package.json").packageManager')" && \
+    corepack prepare "$PNPM_VERSION" --activate
+
+COPY --from=deps /app ./
+
+COPY package.json turbo.json pnpm-workspace.yaml ./
+COPY apps/docs/ apps/docs/
+# content/docs/self-hosting-ai.mdx includes this root file at build time.
+COPY SELF_HOSTING_AI.md ./
+COPY packages/core/ packages/core/
+COPY packages/ui/ packages/ui/
+COPY packages/tsconfig/ packages/tsconfig/
+
+# Re-link after the source overlay; postinstall regenerates the MDX sources.
+RUN pnpm install --frozen-lockfile --offline --filter "@multica/docs..."
+
+ENV STANDALONE=true
+RUN pnpm --filter @multica/docs build
+
+# --- Runtime ---
+FROM node:22.23.4-alpine AS runner
+
+WORKDIR /app
+
+# Same Alpine openssl floor as Dockerfile.web.
+RUN apk add --no-cache "libcrypto3>=3.5.8-r0" "libssl3>=3.5.8-r0"
+
+ENV NODE_ENV=production
+
+RUN addgroup --system --gid 1001 nodejs && \
+    adduser --system --uid 1001 nextjs
+
+COPY --from=builder --chown=nextjs:nodejs /app/apps/docs/.next/standalone ./
+COPY --from=builder --chown=nextjs:nodejs /app/apps/docs/.next/static ./apps/docs/.next/static
+COPY --from=builder --chown=nextjs:nodejs /app/apps/docs/public ./apps/docs/public
+# lib/site.ts checks the MDX sources on disk to build hreflang alternates.
+COPY --from=builder --chown=nextjs:nodejs /app/apps/docs/content ./apps/docs/content
+COPY --chown=nextjs:nodejs LICENSE NOTICE ./
+
+USER nextjs
+
+EXPOSE 3000
+ENV PORT=3000
+ENV HOSTNAME=0.0.0.0
+
+CMD ["node", "apps/docs/server.js"]

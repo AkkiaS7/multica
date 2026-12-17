@@ -273,6 +273,37 @@ COMPOSE_PROFILES=collab
 
 Set them together. A secret with no running collab service leaves every editor waiting 8 seconds before it falls back to saving through the API. Run exactly one collab instance: each open doc lives in that one process's memory. Use a secret of its own for every deployment, and rotate it (restarting backend and collab together) whenever it may have leaked. Keep the collab service and the backend's callback port (`COLLAB_CALLBACK_ADDR`) off any network other than the one they share; the Helm chart can enforce that with `collab.networkPolicy.enabled`. A reverse proxy needs a `/collab` route next to `/ws` (see [Reverse Proxy](#reverse-proxy)).
 
+### Docs Site (Optional)
+
+When `DOCS_URL` is set, the frontend serves `/docs` on your own origin by proxying `/docs/*` to it, so the docs match the version you run (in-app help links still point to the public docs site). `docker-compose.selfhost.docs.yml` adds a `docs` service that builds the docs site from this checkout (`Dockerfile.docs`) and runs it without publishing a port. Layer it on top of the Compose files your deployment already uses (for example `docker-compose.selfhost.yml`, plus `docker-compose.selfhost.build.yml` if you build from source), and set `DOCS_URL=http://docs:3000` in `.env`.
+
+**If you run Compose with `-f` flags** (as the `make selfhost*` targets do), add the docs file to the same list. The `make` targets do not include it, so run Compose directly:
+
+```bash
+# Enable (and after updating the checkout, to rebuild the docs)
+docker compose -f docker-compose.selfhost.yml [-f docker-compose.selfhost.build.yml] \
+  -f docker-compose.selfhost.docs.yml up -d --build
+
+# Disable: remove the docs service, delete DOCS_URL from .env, then start
+# again with your original list
+docker compose -f docker-compose.selfhost.yml [-f ...] -f docker-compose.selfhost.docs.yml rm -sf docs
+docker compose -f docker-compose.selfhost.yml [-f ...] up -d
+```
+
+Stopping with a list that leaves out the docs file (for example `make selfhost-stop`) leaves the `docs` container running; include the docs file or add `--remove-orphans`.
+
+**If you use `COMPOSE_FILE` in `.env`**, append the docs file to the value you already have instead of replacing it, then run `docker compose up -d --build`:
+
+```bash
+# before: COMPOSE_FILE=docker-compose.selfhost.yml:docker-compose.selfhost.build.yml
+COMPOSE_FILE=docker-compose.selfhost.yml:docker-compose.selfhost.build.yml:docker-compose.selfhost.docs.yml
+DOCS_URL=http://docs:3000
+```
+
+To disable it, run `docker compose rm -sf docs`, then remove the docs file from `COMPOSE_FILE` and delete `DOCS_URL` before `docker compose up -d`. Do not unset `COMPOSE_FILE` entirely: without it (and without `-f`), Compose reads the development `docker-compose.yml` instead.
+
+The image is built locally and is not pulled from a registry; `--build` rebuilds it after you update the checkout so the docs match the release you run.
+
 ### Private CA Certificates (Optional)
 
 The backend checks the TLS certificates of the HTTPS services it calls against
