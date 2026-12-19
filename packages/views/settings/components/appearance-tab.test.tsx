@@ -297,6 +297,23 @@ describe("AppearanceTab", () => {
     expect(within(themes).queryByRole("heading", { name: "Blueprint" })).toBeNull();
   });
 
+  it("hides store updates and asks the store nothing when the server turned the store off", async () => {
+    const old = parseTheme({ manifest: { ...PAPER, version: "0.9.0" }, css: PAPER_CSS });
+    if (!old.ok) throw new Error("fixture");
+    useInstalledThemesStore.getState().installFromStore(old.theme, "0.9.0");
+    const user = userEvent.setup();
+    render(<AppearanceTab />, { wrapper: Wrapper });
+
+    expect(screen.queryByText("You have 1 theme from the store.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Check for updates" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Manage" }));
+    const themes = await screen.findByRole("dialog");
+    expect(within(themes).getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Paper"]);
+    expect(api.listStoreThemes).not.toHaveBeenCalled();
+    expect(api.getStoreThemePackage).not.toHaveBeenCalled();
+    expect(api.getStoreThemeScreenshot).not.toHaveBeenCalled();
+  });
+
   it("checks the store for updates when asked, and updates every theme that has one", async () => {
     const encoder = new TextEncoder();
     const manifest = (version: string) => ({ ...PAPER, version });
