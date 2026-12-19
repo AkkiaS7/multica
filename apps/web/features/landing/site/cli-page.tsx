@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowUpRight } from "@multica/ui/icons";
+import { useCliInstallCommands, usePublicLinks } from "@multica/views/common/public-links";
 import { docsHrefForLocale, useLocale } from "../i18n";
 import { ActionLink, Container, Section, SectionHeader } from "./primitives";
 import { AgentSessionVisual, CliScene } from "./demo/cli-visuals";
@@ -55,16 +56,35 @@ function Hero() {
   );
 }
 
-const INSTALL: { title: string; body: string; code: CodeVariant[] }[] = [
-  {
+type InstallStep = { title: string; body: string; code: CodeVariant[] };
+
+/**
+ * The install step follows the deployment's CLI source: the official one
+ * offers Homebrew too, while a configured fork release has no tap, so the
+ * Homebrew line and its mention go away.
+ */
+function useInstallStep(): InstallStep {
+  const commands = useCliInstallCommands();
+  const customSource = usePublicLinks().cliInstall !== null;
+  const code: CodeVariant[] = [
+    { label: "macOS / Linux", code: commands.macosLinux },
+    { label: "Windows", code: commands.windows },
+  ];
+  if (customSource) {
+    return {
+      title: "Install it",
+      body: "One line in a terminal on macOS and Linux, or in PowerShell on Windows.",
+      code,
+    };
+  }
+  return {
     title: "Install it",
     body: "One line in a terminal on macOS and Linux, or in PowerShell on Windows. Homebrew works too.",
-    code: [
-      { label: "macOS / Linux", code: "curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash" },
-      { label: "Windows", code: "irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex" },
-      { label: "Homebrew", code: "brew install multica-ai/tap/multica" },
-    ],
-  },
+    code: [...code, { label: "Homebrew", code: "brew install multica-ai/tap/multica" }],
+  };
+}
+
+const SETUP_STEPS: InstallStep[] = [
   {
     title: "Connect the computer",
     body: "Setup saves the server, signs you in through the browser, and starts the daemon. Running your own Multica? Give it your server’s addresses.",
@@ -84,12 +104,13 @@ const INSTALL: { title: string; body: string; code: CodeVariant[] }[] = [
 ];
 
 function Install() {
+  const steps = [useInstallStep(), ...SETUP_STEPS];
   return (
     <Section id="install" className="scroll-mt-site-header">
       <Container>
         <SectionHeader title="A runtime in three commands" />
         <ol className="mt-site-block flex flex-col">
-          {INSTALL.map((step, index) => (
+          {steps.map((step, index) => (
             <li
               key={step.title}
               className="grid gap-6 border-t border-site-line py-8 last:border-b lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] lg:gap-16 lg:py-10"

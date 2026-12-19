@@ -710,6 +710,86 @@ foreach ($case in $cliCases) {
 Remove-Item $fixtureDir -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item $cliRunnerScript -Force -ErrorAction SilentlyContinue
 
+# ---------------------------------------------------------------------------
+# 8. MULTICA_RELEASE_REPO / MULTICA_INSTALL_REF point releases and the printed
+#    commands at a fork; invalid values stop the installer before any request.
+# ---------------------------------------------------------------------------
+$sourceRunnerScript = Join-Path ([System.IO.Path]::GetTempPath()) ("multica-install-ps1-source-" + [guid]::NewGuid().ToString("N") + ".ps1")
+@'
+param([string]$InstallerPath)
+Set-StrictMode -Version Latest
+$ErrorActionPreference = "Stop"
+$source = Get-Content -Raw -Path $InstallerPath
+$index = $source.IndexOf("# Entry point")
+$banner = $source.LastIndexOf("# ---", $index)
+if ($banner -ge 0) { $index = $banner }
+Invoke-Expression $source.Substring(0, $index)
+function Invoke-RestMethod {
+    [CmdletBinding()]
+    param([string]$Uri)
+    Write-Host "REQUEST $Uri"
+    return [pscustomobject]@{ tag_name = "v1.2.3" }
+}
+Write-Output "WEB $RepoWebUrl"
+Write-Output "PS1 $InstallPs1Url"
+Write-Output "PREFIX [$(Get-InstallerEnvPrefix)]"
+Get-LatestVersion | Out-Null
+'@ | Set-Content -Path $sourceRunnerScript -Encoding UTF8
+
+function Invoke-SourceCase {
+    param([hashtable]$Env)
+    $saved = @{}
+    foreach ($key in @("MULTICA_RELEASE_REPO", "MULTICA_INSTALL_REF")) {
+        $saved[$key] = [Environment]::GetEnvironmentVariable($key)
+        [Environment]::SetEnvironmentVariable($key, $(if ($Env.ContainsKey($key)) { $Env[$key] } else { $null }))
+    }
+    try {
+        $output = & $PowerShellPath -NoProfile -NonInteractive -File $sourceRunnerScript -InstallerPath $InstallerPath 2>&1 | Out-String
+        return @{ ExitCode = $LASTEXITCODE; Output = $output }
+    } finally {
+        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
+    }
+}
+
+$default = Invoke-SourceCase -Env @{}
+if ($default.ExitCode -ne 0 -or
+    $default.Output -notmatch [regex]::Escape("WEB https://github.com/multica-ai/multica") -or
+    $default.Output -notmatch [regex]::Escape("PS1 https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1") -or
+    $default.Output -notmatch [regex]::Escape("PREFIX []")) {
+    Write-Host $default.Output
+    Fail-Test "default install source must stay the official repository"
+}
+
+$fork = Invoke-SourceCase -Env @{ MULTICA_RELEASE_REPO = "example-org/multica-fork"; MULTICA_INSTALL_REF = "selfhost" }
+foreach ($expected in @(
+        "WEB https://github.com/example-org/multica-fork",
+        "PS1 https://raw.githubusercontent.com/example-org/multica-fork/selfhost/scripts/install.ps1",
+        'PREFIX [$env:MULTICA_RELEASE_REPO="example-org/multica-fork"; $env:MULTICA_INSTALL_REF="selfhost"; ]',
+        "REQUEST https://api.github.com/repos/example-org/multica-fork/releases/latest")) {
+    if ($fork.ExitCode -ne 0 -or $fork.Output -notmatch [regex]::Escape($expected)) {
+        Write-Host $fork.Output
+        Fail-Test "custom release repo: expected '$expected'"
+    }
+}
+if ($fork.Output -match "multica-ai/multica") {
+    Write-Host $fork.Output
+    Fail-Test "custom release repo must not reach the official repository"
+}
+
+foreach ($bad in @(
+        @{ MULTICA_RELEASE_REPO = 'multica-ai/multica"; iex evil' },
+        @{ MULTICA_RELEASE_REPO = "no-slash" },
+        @{ MULTICA_RELEASE_REPO = "owner/.." },
+        @{ MULTICA_INSTALL_REF = "../main" },
+        @{ MULTICA_INSTALL_REF = '$(evil)' })) {
+    $result = Invoke-SourceCase -Env $bad
+    if ($result.ExitCode -eq 0 -or $result.Output -notmatch "Invalid MULTICA_" -or $result.Output -match "REQUEST ") {
+        Write-Host $result.Output
+        Fail-Test "invalid install source must be rejected: $($bad | Out-String)"
+    }
+}
+Remove-Item $sourceRunnerScript -Force -ErrorAction SilentlyContinue
+
 Remove-Item $runnerScript -Force -ErrorAction SilentlyContinue
 Write-Host "install.ps1 tests passed" -ForegroundColor Green
 # The expected-failure cases leave the last child's exit code in $LASTEXITCODE,

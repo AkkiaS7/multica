@@ -19,6 +19,7 @@ import { DeleteIssueConfirmModal } from "./delete-issue-confirm";
 import { RunConfirmModal } from "./run-confirm";
 import { WorkflowHandoffModal } from "./workflow-handoff";
 import { LimitRecoveryDialog } from "./limit-recovery-dialog";
+import { useFeedbackDisabled } from "../common/public-links";
 
 type ActiveModalName = NonNullable<ReturnType<typeof useModalStore.getState>["modal"]>;
 
@@ -33,6 +34,7 @@ export function ModalRegistry() {
   const modal = useModalStore((s) => s.modal);
   const data = useModalStore((s) => s.data);
   const close = useModalStore((s) => s.close);
+  const feedbackDisabled = useFeedbackDisabled();
   const [retained, setRetained] = useState<RetainedModal | null>(null);
 
   if (modal !== null) {
@@ -132,6 +134,9 @@ export function ModalRegistry() {
         );
         break;
       case "feedback":
+        // Every entry point hides when the operator disabled feedback; this
+        // also covers stale callers that still open the modal.
+        if (feedbackDisabled) break;
         activeModal = (
           <FeedbackModal
             key={sessionKey}

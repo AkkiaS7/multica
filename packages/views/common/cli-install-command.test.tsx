@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import { configStore, DEFAULT_PUBLIC_LINKS } from "@multica/core/config";
 import {
   CLI_INSTALL_COMMANDS,
   CliInstallCommand,
@@ -60,5 +61,36 @@ describe("CliInstallCommand", () => {
     await user.keyboard("{ArrowRight}");
 
     expect(screen.getByText(CLI_INSTALL_COMMANDS.windows)).toBeInTheDocument();
+  });
+});
+
+describe("CliInstallCommand with a configured release repository", () => {
+  afterEach(() => {
+    configStore.getState().setPublicLinks(DEFAULT_PUBLIC_LINKS);
+  });
+
+  it("renders install commands for the configured source", async () => {
+    configStore.getState().setPublicLinks({
+      ...DEFAULT_PUBLIC_LINKS,
+      cliInstall: {
+        releaseRepo: "example-org/multica",
+        installRef: "main",
+        scriptUrl: "https://raw.githubusercontent.com/example-org/multica/main/scripts/install.sh",
+        ps1Url: "https://raw.githubusercontent.com/example-org/multica/main/scripts/install.ps1",
+      },
+    });
+    renderSwitch();
+
+    expect(
+      screen.getByText(
+        "curl -fsSL https://raw.githubusercontent.com/example-org/multica/main/scripts/install.sh | MULTICA_RELEASE_REPO=example-org/multica bash",
+      ),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "Windows" }));
+    expect(
+      screen.getByText(
+        '$env:MULTICA_RELEASE_REPO="example-org/multica"; irm https://raw.githubusercontent.com/example-org/multica/main/scripts/install.ps1 | iex',
+      ),
+    ).toBeInTheDocument();
   });
 });

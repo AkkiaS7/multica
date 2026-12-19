@@ -7,6 +7,9 @@
 # Install CLI + provision self-host server:
 #   curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --with-server
 #
+# Install from a fork's releases (see --help for the other variables):
+#   curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/<ref>/scripts/install.sh | MULTICA_RELEASE_REPO=<owner>/<repo> bash
+#
 # After installation, run `multica setup` to configure your environment.
 #
 set -euo pipefail
@@ -14,10 +17,73 @@ set -euo pipefail
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-REPO_URL="https://github.com/multica-ai/multica.git"
-REPO_WEB_URL="https://github.com/multica-ai/multica"  # without .git, for GitHub web APIs
+DEFAULT_RELEASE_REPO="multica-ai/multica"
+DEFAULT_APP_URL="https://multica.ai"
+
+# Self-hosted forks can point the installer at their own GitHub repository
+# (releases, self-host assets, and the printed install commands) and their own
+# web app (the token settings hint). Both are validated before use because the
+# values end up in URLs and in commands printed for the user to copy.
+RELEASE_REPO="${MULTICA_RELEASE_REPO:-$DEFAULT_RELEASE_REPO}"
+INSTALL_REF="${MULTICA_INSTALL_REF:-main}"
+APP_URL="${MULTICA_APP_URL:-$DEFAULT_APP_URL}"
+
+valid_release_repo() {
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]] && [[ "$1" != */. ]] && [[ "$1" != */.. ]]
+}
+
+valid_install_ref() {
+  [[ "$1" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] && [[ "$1" != *..* ]] && [[ "$1" != /* ]] && [[ "$1" != -* ]]
+}
+
+valid_app_url() {
+  [[ "$1" =~ ^https?://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]
+}
+
+validate_install_config() {
+  if ! valid_release_repo "$RELEASE_REPO"; then
+    printf 'Invalid MULTICA_RELEASE_REPO: expected "<owner>/<repo>"\n' >&2
+    exit 1
+  fi
+  if ! valid_install_ref "$INSTALL_REF"; then
+    printf 'Invalid MULTICA_INSTALL_REF: expected a branch or tag name\n' >&2
+    exit 1
+  fi
+  if ! valid_app_url "$APP_URL"; then
+    printf 'Invalid MULTICA_APP_URL: expected an http(s) URL without query or fragment\n' >&2
+    exit 1
+  fi
+  APP_URL="${APP_URL%/}"
+}
+validate_install_config
+
+REPO_URL="https://github.com/${RELEASE_REPO}.git"
+REPO_WEB_URL="https://github.com/${RELEASE_REPO}"  # without .git, for GitHub web APIs
+INSTALL_SCRIPT_URL="https://raw.githubusercontent.com/${RELEASE_REPO}/${INSTALL_REF}/scripts/install.sh"
+INSTALL_PS1_URL="https://raw.githubusercontent.com/${RELEASE_REPO}/${INSTALL_REF}/scripts/install.ps1"
 INSTALL_DIR="${MULTICA_INSTALL_DIR:-$HOME/.multica/server}"
 BREW_PACKAGE="multica-ai/tap/multica"
+
+# The Homebrew tap only ships official builds, so a custom release repository
+# always installs from that repository's GitHub Releases instead.
+use_brew() {
+  [ "$RELEASE_REPO" = "$DEFAULT_RELEASE_REPO" ] && command_exists brew
+}
+
+# Prefix for the printed re-run commands so they keep the custom source.
+installer_env_prefix() {
+  local prefix=""
+  if [ "$RELEASE_REPO" != "$DEFAULT_RELEASE_REPO" ]; then
+    prefix="MULTICA_RELEASE_REPO=$RELEASE_REPO "
+  fi
+  if [ "$INSTALL_REF" != "main" ]; then
+    prefix="${prefix}MULTICA_INSTALL_REF=$INSTALL_REF "
+  fi
+  if [ "$APP_URL" != "$DEFAULT_APP_URL" ]; then
+    prefix="${prefix}MULTICA_APP_URL=$APP_URL "
+  fi
+  printf '%s' "$prefix"
+}
 
 # Host ports Compose reported after `up -d`; set by setup_server and reused by
 # the summary so the health check and the printed URLs cannot diverge.
@@ -61,7 +127,7 @@ print_remote_server_token_hint() {
 
   printf "  ${BOLD}Looks like a remote/SSH session.${RESET} Browser login may not be able to call back to this machine's localhost.\n"
   printf "  Token login is usually simpler here:\n"
-  printf "     1. On your local computer, open ${CYAN}https://multica.ai/settings?tab=tokens${RESET}\n"
+  printf "     1. On your local computer, open ${CYAN}${APP_URL}/settings?tab=tokens${RESET}\n"
   printf "        and create a token under ${BOLD}Settings > API Tokens${RESET}.\n"
   printf "     2. On this server, run:\n"
   printf "        ${CYAN}multica login --token <YOUR_TOKEN>${RESET}\n"
@@ -202,7 +268,7 @@ detect_os() {
     Linux)  OS="linux" ;;
     MINGW*|MSYS*|CYGWIN*)
             fail "This script does not support Windows. Use the PowerShell installer instead:
-  irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex" ;;
+  irm $INSTALL_PS1_URL | iex" ;;
     *)      fail "Unsupported operating system: $(uname -s). Multica supports macOS, Linux, and Windows." ;;
   esac
 
@@ -264,7 +330,7 @@ install_cli_binary() {
   fi
 
   local version="${latest#v}"
-  local url="https://github.com/multica-ai/multica/releases/download/${latest}/multica-cli-${version}-${OS}-${ARCH}.tar.gz"
+  local url="$REPO_WEB_URL/releases/download/${latest}/multica-cli-${version}-${OS}-${ARCH}.tar.gz"
   local tmp_dir
   tmp_dir=$(mktemp -d)
 
@@ -409,7 +475,7 @@ install_cli() {
     fi
 
     info "Multica CLI $current_ver installed, latest is $latest_ver — upgrading..."
-    if command_exists brew && brew list "$BREW_PACKAGE" >/dev/null 2>&1; then
+    if use_brew && brew list "$BREW_PACKAGE" >/dev/null 2>&1; then
       upgrade_cli_brew
     else
       install_cli_binary
@@ -421,7 +487,7 @@ install_cli() {
     return 0
   fi
 
-  if command_exists brew; then
+  if use_brew; then
     install_cli_brew || install_cli_binary
   else
     install_cli_binary
@@ -573,7 +639,7 @@ run_default() {
   printf "\n"
   print_remote_server_token_hint
   printf "  ${BOLD}Self-hosting?${RESET} Install the server first:\n"
-  printf "     curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --with-server\n"
+  printf "     curl -fsSL %s | %sbash -s -- --with-server\n" "$INSTALL_SCRIPT_URL" "$(installer_env_prefix)"
   printf "\n"
 }
 
@@ -616,7 +682,7 @@ run_with_server() {
   printf "  or read the generated code from backend logs when Resend is unset.\n"
   printf "\n"
   printf "  ${BOLD}To stop all services:${RESET}\n"
-  printf "     curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash -s -- --stop\n"
+  printf "     curl -fsSL %s | %sbash -s -- --stop\n" "$INSTALL_SCRIPT_URL" "$(installer_env_prefix)"
   printf "\n"
 }
 
@@ -672,6 +738,13 @@ main() {
         echo "                        (default: /usr/local/bin, then \$HOME/.local/bin)"
         echo "  MULTICA_SELFHOST_REF  Git ref to check out for self-host assets"
         echo "                        (default: latest release tag, falling back to main)"
+        echo "  MULTICA_RELEASE_REPO  GitHub <owner>/<repo> to install releases and"
+        echo "                        self-host assets from (default: multica-ai/multica;"
+        echo "                        a custom repo skips Homebrew)"
+        echo "  MULTICA_INSTALL_REF   Branch or tag of that repo used in the printed"
+        echo "                        installer commands (default: main)"
+        echo "  MULTICA_APP_URL       Web app URL used in the printed token hint"
+        echo "                        (default: https://multica.ai)"
         echo ""
         echo "After installation, run 'multica setup' to configure your environment."
         exit 0

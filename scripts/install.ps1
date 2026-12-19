@@ -6,14 +6,56 @@
 # Self-host: starts a local Multica server + installs CLI + configures
 #   $env:MULTICA_MODE="local"; irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex
 #
+# Install from a fork's releases (MULTICA_INSTALL_REF sets the branch used in
+# the printed re-run commands, default main):
+#   $env:MULTICA_RELEASE_REPO="<owner>/<repo>"; irm https://raw.githubusercontent.com/<owner>/<repo>/<ref>/scripts/install.ps1 | iex
+#
 
 $ErrorActionPreference = "Stop"
 
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
-$RepoUrl       = "https://github.com/multica-ai/multica.git"
-$RepoWebUrl    = "https://github.com/multica-ai/multica"
+$DefaultReleaseRepo = "multica-ai/multica"
+
+# Self-hosted forks can point the installer at their own GitHub repository for
+# releases, self-host assets, and the printed install commands. Validated
+# because the value ends up in URLs and in commands printed for the user.
+$ReleaseRepo = if ($env:MULTICA_RELEASE_REPO) { $env:MULTICA_RELEASE_REPO } else { $DefaultReleaseRepo }
+$InstallRef  = if ($env:MULTICA_INSTALL_REF) { $env:MULTICA_INSTALL_REF } else { "main" }
+
+function Test-ReleaseRepo {
+    param([string]$Value)
+    return ($Value -cmatch '^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$') -and
+        -not ($Value.EndsWith("/.") -or $Value.EndsWith("/.."))
+}
+
+function Test-InstallRef {
+    param([string]$Value)
+    return ($Value -cmatch '^[A-Za-z0-9._/-]{1,200}$') -and
+        -not ($Value.Contains("..") -or $Value.StartsWith("/") -or $Value.StartsWith("-"))
+}
+
+if (-not (Test-ReleaseRepo $ReleaseRepo)) {
+    Write-Host '[ERROR] Invalid MULTICA_RELEASE_REPO: expected "<owner>/<repo>"' -ForegroundColor Red
+    exit 1
+}
+if (-not (Test-InstallRef $InstallRef)) {
+    Write-Host '[ERROR] Invalid MULTICA_INSTALL_REF: expected a branch or tag name' -ForegroundColor Red
+    exit 1
+}
+
+$RepoUrl       = "https://github.com/$ReleaseRepo.git"
+$RepoWebUrl    = "https://github.com/$ReleaseRepo"
+$InstallPs1Url = "https://raw.githubusercontent.com/$ReleaseRepo/$InstallRef/scripts/install.ps1"
+
+# Prefix for the printed re-run commands so they keep the custom source.
+function Get-InstallerEnvPrefix {
+    $prefix = ""
+    if ($ReleaseRepo -ne $DefaultReleaseRepo) { $prefix += "`$env:MULTICA_RELEASE_REPO=`"$ReleaseRepo`"; " }
+    if ($InstallRef -ne "main") { $prefix += "`$env:MULTICA_INSTALL_REF=`"$InstallRef`"; " }
+    return $prefix
+}
 $DefaultInstallDir = Join-Path $env:USERPROFILE ".multica\server"
 $InstallDir    = if ($env:MULTICA_INSTALL_DIR) { $env:MULTICA_INSTALL_DIR } else { $DefaultInstallDir }
 
@@ -211,7 +253,7 @@ function Assert-ComposeSupportsSelfHost {
 
 function Get-LatestVersion {
     try {
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/multica-ai/multica/releases/latest" -ErrorAction Stop
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$ReleaseRepo/releases/latest" -ErrorAction Stop
         return $release.tag_name
     } catch {
         return $null
@@ -470,8 +512,8 @@ function Install-CliBinary {
 
     $version = $latest.TrimStart('v')
     $releaseAsset = "multica-cli-$version-windows-$arch.zip"
-    $url = "https://github.com/multica-ai/multica/releases/download/$latest/$releaseAsset"
-    $checksumUrl = "https://github.com/multica-ai/multica/releases/download/$latest/checksums.txt"
+    $url = "$RepoWebUrl/releases/download/$latest/$releaseAsset"
+    $checksumUrl = "$RepoWebUrl/releases/download/$latest/checksums.txt"
 
     # A fresh directory per run: a fixed name could collide with a concurrent
     # install or with whatever else already sits at that path.
@@ -729,7 +771,7 @@ function Start-DefaultInstall {
     Write-Host "     multica setup self-host      " -NoNewline; Write-Host "# Connect to a self-hosted server" -ForegroundColor DarkGray
     Write-Host ""
     Write-Host "  Self-hosting? Install the server first:"
-    Write-Host '     $env:MULTICA_MODE="with-server"; irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex'
+    Write-Host ("     " + (Get-InstallerEnvPrefix) + '$env:MULTICA_MODE="with-server"; irm ' + $InstallPs1Url + ' | iex')
     Write-Host ""
 }
 
@@ -771,7 +813,7 @@ function Start-LocalInstall {
     Write-Host "  or read the generated code from backend logs when Resend is unset."
     Write-Host ""
     Write-Host "  To stop all services:"
-    Write-Host '     $env:MULTICA_MODE="stop"; irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex'
+    Write-Host ("     " + (Get-InstallerEnvPrefix) + '$env:MULTICA_MODE="stop"; irm ' + $InstallPs1Url + ' | iex')
     Write-Host ""
 }
 
