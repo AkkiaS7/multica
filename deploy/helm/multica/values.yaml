@@ -13,6 +13,11 @@ images:
     # Empty defaults to Chart.appVersion. Set explicitly to override.
     tag: ""
     pullPolicy: IfNotPresent
+  docs:
+    repository: ghcr.io/akkias7/multica-docs
+    # Defaults to the frontend tag, then Chart.appVersion. Pin a selfhost release.
+    tag: ""
+    pullPolicy: IfNotPresent
   # Only pulled when collab.enabled=true.
   collab:
     repository: ghcr.io/multica-ai/multica-collab
@@ -239,6 +244,19 @@ backend:
   tolerations: []
 
 # -----------------------------------------------------------------------------
+# Documentation site (served through the frontend at /docs)
+# -----------------------------------------------------------------------------
+docs:
+  enabled: false
+  replicas: 1
+  config:
+    # Public origin without /docs. Defaults to backend.config.frontendOrigin.
+    siteOrigin: ""
+  resources: {}
+  affinity: {}
+  tolerations: []
+
+# -----------------------------------------------------------------------------
 # Frontend (Next.js standalone)
 # -----------------------------------------------------------------------------
 frontend:
@@ -248,6 +266,7 @@ frontend:
     # /health, and /ws. Empty defaults to this release's backend Service.
     remoteApiUrl: ""
     # Optional docs origin used by the frontend runtime proxy for /docs.
+    # An explicit origin overrides the automatic docs Service URL.
     docsUrl: ""
     # Optional browser-visible split-origin overrides. Leave empty for the
     # default same-origin frontend proxy.

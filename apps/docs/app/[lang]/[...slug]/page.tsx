@@ -48,6 +48,8 @@ export default async function Page(props: {
 }
 
 export function generateStaticParams() {
+  // Generate on first request so the standalone image uses the deployment origin.
+  if (process.env.STANDALONE === "true") return [];
   return docsSlugStaticParams(source.generateParams());
 }
 

@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        component: [backend, web]
+        component: [backend, web, docs]
         arch: [amd64, arm64]
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     steps:
@@ -24,7 +24,7 @@ jobs:
       - uses: docker/build-push-action@v6.19.2
         with:
           context: .
-          file: ${{ matrix.component == 'backend' && 'Dockerfile' || 'Dockerfile.web' }}
+          file: ${{ matrix.component == 'backend' && 'Dockerfile' || format('Dockerfile.{0}', matrix.component) }}
           pull: true
           cache-from: type=gha,scope=fork-${{ matrix.component }}-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=fork-${{ matrix.component }}-${{ matrix.arch }}

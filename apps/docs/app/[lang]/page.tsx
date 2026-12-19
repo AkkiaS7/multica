@@ -18,6 +18,8 @@ import { DocsLocaleProvider, LocaleLink } from "@/components/locale-link";
 // `/docs/zh` (the busiest URLs on the site) render dynamically on every
 // request.
 export function generateStaticParams() {
+  // Generate on first request so the standalone image uses the deployment origin.
+  if (process.env.STANDALONE === "true") return [];
   return i18n.languages.map((lang) => ({ lang }));
 }
 
