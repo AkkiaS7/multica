@@ -17,6 +17,8 @@ export const OFFICIAL_CLI_INSTALL_PS1_URL =
 
 export interface CliInstallSource {
   releaseRepo: string;
+  /** Branch or tag the scripts are fetched from; the scripts need it again for their printed reinstall/stop commands. */
+  installRef: string;
   scriptUrl: string;
   ps1Url: string;
 }
@@ -46,6 +48,9 @@ export const DEFAULT_PUBLIC_LINKS: PublicLinks = {
 };
 
 const RELEASE_REPO_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+const INSTALL_REF_RE = /^[A-Za-z0-9._/-]{1,200}$/;
+const DEFAULT_INSTALL_REF = "main";
+const RAW_GITHUB_PREFIX = "https://raw.githubusercontent.com/";
 const EMAIL_RE = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}$/;
 
 function trimTrailingSlash(value: string): string {
@@ -81,6 +86,39 @@ function cleanDocsUrl(raw: string | undefined): string {
   return cleanHttpUrl(raw) || cleanSameOriginPath(raw);
 }
 
+function validReleaseRepo(repo: string): boolean {
+  if (!RELEASE_REPO_RE.test(repo)) return false;
+  const name = repo.slice(repo.indexOf("/") + 1);
+  return name !== "." && name !== "..";
+}
+
+function validInstallRef(ref: string): boolean {
+  return INSTALL_REF_RE.test(ref) && !ref.includes("..") && !ref.startsWith("/") && !ref.startsWith("-");
+}
+
+/**
+ * The install source, accepted only in the exact shape the server builds
+ * (`raw.githubusercontent.com/<repo>/<ref>/scripts/install.{sh,ps1}`) so the
+ * ref can be recovered and passed to the scripts. Anything else is null.
+ */
+function cliInstallSourceFromConfig(
+  repoRaw: string | undefined,
+  scriptRaw: string | undefined,
+  ps1Raw: string | undefined,
+): CliInstallSource | null {
+  const releaseRepo = repoRaw?.trim() ?? "";
+  const scriptUrl = cleanHttpUrl(scriptRaw, true);
+  const ps1Url = cleanHttpUrl(ps1Raw, true);
+  if (!validReleaseRepo(releaseRepo) || !scriptUrl || !ps1Url) return null;
+  const prefix = `${RAW_GITHUB_PREFIX}${releaseRepo}/`;
+  const shSuffix = "/scripts/install.sh";
+  const ps1Suffix = "/scripts/install.ps1";
+  if (!scriptUrl.startsWith(prefix) || !scriptUrl.endsWith(shSuffix)) return null;
+  const installRef = scriptUrl.slice(prefix.length, scriptUrl.length - shSuffix.length);
+  if (!validInstallRef(installRef) || ps1Url !== `${prefix}${installRef}${ps1Suffix}`) return null;
+  return { releaseRepo, installRef, scriptUrl, ps1Url };
+}
+
 /** Normalizes the `/api/config` fields into the shape the store keeps. */
 export function publicLinksFromConfig(cfg: {
   docs_url?: string;
@@ -94,9 +132,6 @@ export function publicLinksFromConfig(cfg: {
   cli_install_ps1_url?: string;
 }): PublicLinks {
   const supportEmail = cfg.support_email?.trim() ?? "";
-  const releaseRepo = cfg.cli_release_repo?.trim() ?? "";
-  const scriptUrl = cleanHttpUrl(cfg.cli_install_script_url, true);
-  const ps1Url = cleanHttpUrl(cfg.cli_install_ps1_url, true);
   return {
     docsUrl: cleanDocsUrl(cfg.docs_url),
     supportEmail: EMAIL_RE.test(supportEmail) ? supportEmail : "",
@@ -104,11 +139,12 @@ export function publicLinksFromConfig(cfg: {
     feedbackDisabled: cfg.feedback_disabled === true,
     officialLinksHidden: cfg.official_links_hidden === true,
     githubStarsDisabled: cfg.github_stars_disabled === true,
-    // The three travel together; a partial set falls back to the official source.
-    cliInstall:
-      RELEASE_REPO_RE.test(releaseRepo) && scriptUrl && ps1Url
-        ? { releaseRepo, scriptUrl, ps1Url }
-        : null,
+    // The three travel together; a partial or malformed set falls back to the official source.
+    cliInstall: cliInstallSourceFromConfig(
+      cfg.cli_release_repo,
+      cfg.cli_install_script_url,
+      cfg.cli_install_ps1_url,
+    ),
   };
 }
 
@@ -142,8 +178,13 @@ export function cliInstallCommands(source: CliInstallSource | null): CliInstallC
       windows: `irm ${OFFICIAL_CLI_INSTALL_PS1_URL} | iex`,
     };
   }
+  // The scripts default MULTICA_INSTALL_REF to main; pass any other ref so
+  // the reinstall/stop commands they print keep pointing at this source.
+  const withRef = source.installRef !== DEFAULT_INSTALL_REF;
+  const shEnv = `MULTICA_RELEASE_REPO=${source.releaseRepo}${withRef ? ` MULTICA_INSTALL_REF=${source.installRef}` : ""}`;
+  const psEnv = `$env:MULTICA_RELEASE_REPO="${source.releaseRepo}";${withRef ? ` $env:MULTICA_INSTALL_REF="${source.installRef}";` : ""}`;
   return {
-    macosLinux: `curl -fsSL ${source.scriptUrl} | MULTICA_RELEASE_REPO=${source.releaseRepo} bash`,
-    windows: `$env:MULTICA_RELEASE_REPO="${source.releaseRepo}"; irm ${source.ps1Url} | iex`,
+    macosLinux: `curl -fsSL ${source.scriptUrl} | ${shEnv} bash`,
+    windows: `${psEnv} irm ${source.ps1Url} | iex`,
   };
 }

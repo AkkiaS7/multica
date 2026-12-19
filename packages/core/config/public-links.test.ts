@@ -41,6 +41,7 @@ describe("publicLinksFromConfig", () => {
       githubStarsDisabled: true,
       cliInstall: {
         releaseRepo: "example-org/multica",
+        installRef: "main",
         scriptUrl: FORK_SOURCE.cli_install_script_url,
         ps1Url: FORK_SOURCE.cli_install_ps1_url,
       },
@@ -84,6 +85,38 @@ describe("publicLinksFromConfig", () => {
     ).toBeNull();
   });
 
+  it("drops install URLs that do not match the repository or each other", () => {
+    expect(
+      publicLinksFromConfig({
+        ...FORK_SOURCE,
+        cli_install_script_url: "https://raw.githubusercontent.com/other-org/multica/main/scripts/install.sh",
+      }).cliInstall,
+    ).toBeNull();
+    expect(
+      publicLinksFromConfig({
+        ...FORK_SOURCE,
+        cli_install_ps1_url: "https://raw.githubusercontent.com/example-org/multica/v1/scripts/install.ps1",
+      }).cliInstall,
+    ).toBeNull();
+    expect(
+      publicLinksFromConfig({
+        ...FORK_SOURCE,
+        cli_install_script_url: "https://example.com/example-org/multica/main/scripts/install.sh",
+      }).cliInstall,
+    ).toBeNull();
+  });
+
+  it("recovers a branch or tag ref from the install URLs", () => {
+    const base = "https://raw.githubusercontent.com/example-org/multica/v1.2.3-selfhost.1/scripts/";
+    expect(
+      publicLinksFromConfig({
+        cli_release_repo: "example-org/multica",
+        cli_install_script_url: `${base}install.sh`,
+        cli_install_ps1_url: `${base}install.ps1`,
+      }).cliInstall?.installRef,
+    ).toBe("v1.2.3-selfhost.1");
+  });
+
   it("ignores non-boolean switches", () => {
     const parsed = AppConfigSchema.parse({ official_links_hidden: "true", github_stars_disabled: 1 });
     const links = publicLinksFromConfig(parsed);
@@ -123,6 +156,19 @@ describe("cliInstallCommands", () => {
       macosLinux:
         "curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash",
       windows: "irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex",
+    });
+  });
+
+  it("passes a non-main ref to both scripts so their printed commands keep it", () => {
+    const base = "https://raw.githubusercontent.com/example-org/multica/selfhost/scripts/";
+    const links = publicLinksFromConfig({
+      cli_release_repo: "example-org/multica",
+      cli_install_script_url: `${base}install.sh`,
+      cli_install_ps1_url: `${base}install.ps1`,
+    });
+    expect(cliInstallCommands(links.cliInstall)).toEqual({
+      macosLinux: `curl -fsSL ${base}install.sh | MULTICA_RELEASE_REPO=example-org/multica MULTICA_INSTALL_REF=selfhost bash`,
+      windows: `$env:MULTICA_RELEASE_REPO="example-org/multica"; $env:MULTICA_INSTALL_REF="selfhost"; irm ${base}install.ps1 | iex`,
     });
   });
 
