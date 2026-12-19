@@ -192,7 +192,7 @@ Isso baixa as imagens oficiais do GHCR e requer Docker. Consulte o
 [Guia de Auto-hospedagem](https://multica.ai/docs/pt-BR/self-host-quickstart); se a tag selecionada no GHCR ainda não tiver sido
 publicada, use `make selfhost-build` a partir de um clone do repositório.
 
-Um servidor auto-hospedado envia uma vez por dia um resumo anônimo no nível da implantação: a versão
+Neste fork, a telemetria vem desativada por padrão no Helm, no Compose e em `.env.example`. Quando ativada, o servidor envia uma vez por dia um resumo anônimo no nível da implantação: a versão
 da release e contagens agrupadas em faixas, sem nomes, conteúdo nem IDs. Defina `DO_NOT_TRACK=1` no
 servidor de API para desativar — [veja o que é coletado](https://multica.ai/docs/pt-BR/environment-variables#observabilidade-e-análises).
 

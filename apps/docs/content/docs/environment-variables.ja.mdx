@@ -482,7 +482,7 @@ multica config show
 
 | 変数 | デフォルト | 説明 |
 |---|---|---|
-| `DO_NOT_TRACK` | 空（テレメトリー有効） | `1` または `true`（大文字小文字を区別しない）で、ファーストパーティの匿名セルフホストテレメトリーの収集と送信を停止 |
+| `DO_NOT_TRACK` | Fork (Helm, Compose, `.env.example`): `true` · API: 空（テレメトリー有効） | `1` または `true`（大文字小文字を区別しない）で、ファーストパーティの匿名セルフホストテレメトリーの収集と送信を停止 |
 | `ANALYTICS_DISABLED` | `false` | `true` で PostHog への送信を無効化 |
 | `POSTHOG_API_KEY` | 空 | 未設定の場合は分析送信が無効。自前の PostHog プロジェクトを使う場合に設定 |
 | `POSTHOG_HOST` | `https://us.i.posthog.com` | PostHog アドレス |

@@ -36,6 +36,7 @@ require_env() {
   fi
 }
 
+unset DO_NOT_TRACK
 tmp_env="$(mktemp)"
 tmp_dir="$(mktemp -d)"
 trap 'rm -f "$tmp_env"; rm -rf "$tmp_dir"' EXIT
@@ -51,6 +52,11 @@ config="$(
     config
 )"
 
+require_config "$config" 'DO_NOT_TRACK: "true"'
+telemetry_default="$(docker compose --env-file /dev/null -f docker-compose.selfhost.yml config)"
+require_config "$telemetry_default" 'DO_NOT_TRACK: "true"'
+telemetry_opt_in="$(DO_NOT_TRACK=false docker compose --env-file "$tmp_env" -f docker-compose.selfhost.yml config)"
+require_config "$telemetry_opt_in" 'DO_NOT_TRACK: "false"'
 require_config "$config" 'published: "3100"'
 require_config "$config" 'published: "9100"'
 require_config "$config" 'FRONTEND_ORIGIN: http://localhost:3100'
