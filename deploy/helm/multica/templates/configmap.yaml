@@ -29,7 +29,8 @@ data:
   MULTICA_THEME_REGISTRY_URL: {{ .Values.backend.config.themeStore.registryUrl | quote }}
   {{- $publicLinks := .Values.backend.config.publicLinks | default dict }}
   {{- $docsLink := $publicLinks.docsUrl | default "" }}
-  {{- if and (not $docsLink) .Values.frontend.config.docsUrl }}
+  {{- /* The frontend proxies /docs whenever frontend.yaml sets DOCS_URL. */}}
+  {{- if and (not $docsLink) (or .Values.frontend.config.docsUrl (default dict .Values.docs).enabled) }}
   {{- $docsLink = "/docs" }}
   {{- end }}
   MULTICA_DOCS_URL: {{ $docsLink | quote }}

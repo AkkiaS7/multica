@@ -212,7 +212,8 @@ backend:
     publicLinks:
       # Docs root for in-app help links and server-written docs links
       # (MULTICA_DOCS_URL): an absolute http(s) URL or a same-origin path.
-      # Empty derives "/docs" when frontend.config.docsUrl is set.
+      # Empty derives "/docs" when docs.enabled or frontend.config.docsUrl
+      # is set.
       docsUrl: ""
       # Contact address in account emails (MULTICA_SUPPORT_EMAIL). Empty
       # keeps the upstream support address.

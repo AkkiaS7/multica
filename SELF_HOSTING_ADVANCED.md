@@ -326,7 +326,7 @@ The backend serves these to the apps through `/api/config`, so changing them nee
 | `MULTICA_CLI_INSTALL_REF` | Branch or tag the install scripts are fetched from (default `main`) |
 | `MULTICA_LANDING_PAGE_DISABLED` | Frontend: `true` sends logged-out visitors of `/` to `/login` instead of the marketing page |
 
-With Compose, `DOCS_URL` from `.env` reaches the backend as well. In the Helm chart these are `backend.config.publicLinks.*` and `frontend.config.landingPageDisabled`; `frontend.config.docsUrl` derives `/docs` the same way.
+With Compose, `DOCS_URL` from `.env` reaches the backend as well. In the Helm chart these are `backend.config.publicLinks.*` and `frontend.config.landingPageDisabled`; `docs.enabled` or `frontend.config.docsUrl` derives `/docs` the same way.
 
 The install scripts read the same source from the environment: `MULTICA_RELEASE_REPO` (`<owner>/<repo>`, which also skips Homebrew), `MULTICA_INSTALL_REF` for the printed commands, and, in `install.sh`, `MULTICA_APP_URL` for the token settings hint.
 

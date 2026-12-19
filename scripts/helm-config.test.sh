@@ -184,6 +184,8 @@ require_rendered_value "$default_config" 'MULTICA_FEEDBACK_DISABLED: "false"'
 require_rendered_value "$default_config" 'MULTICA_CLI_RELEASE_REPO: ""'
 docs_proxy_config="$(helm template multica "$CHART_DIR" --show-only templates/configmap.yaml --set-string frontend.config.docsUrl=http://docs:3000)"
 require_rendered_value "$docs_proxy_config" 'MULTICA_DOCS_URL: "/docs"'
+docs_enabled_config="$(helm template multica "$CHART_DIR" --show-only templates/configmap.yaml --set docs.enabled=true)"
+require_rendered_value "$docs_enabled_config" 'MULTICA_DOCS_URL: "/docs"'
 links_config="$(
   helm template multica "$CHART_DIR" \
     --show-only templates/configmap.yaml \
