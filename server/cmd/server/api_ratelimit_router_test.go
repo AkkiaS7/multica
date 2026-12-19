@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -12,6 +13,12 @@ import (
 	"github.com/multica-ai/multica/server/internal/events"
 	"github.com/multica-ai/multica/server/internal/realtime"
 )
+
+// authClosureName matches the closure middleware.Auth returns, under both of
+// the names the compiler gives it: "middleware.Auth.func1" when Auth is
+// compiled on its own, and "<caller>.Auth.<n>" when Auth is inlined into the
+// router, which depends on inlining budgets rather than on the routes.
+var authClosureName = regexp.MustCompile(`(/middleware|\.NewRouter[A-Za-z]*(\.func\d+)*)\.Auth\.(func)?\d+$`)
 
 func middlewareName(mw func(http.Handler) http.Handler) string {
 	return runtime.FuncForPC(reflect.ValueOf(mw).Pointer()).Name()
@@ -30,7 +37,7 @@ func TestAPIRateLimitCoversRESTRoutes(t *testing.T) {
 		for i, mw := range mws {
 			name := middlewareName(mw)
 			switch {
-			case strings.HasSuffix(name, "/middleware.Auth.1"), strings.HasSuffix(name, "/middleware.Auth.func1"):
+			case authClosureName.MatchString(name):
 				authAt = i
 			case strings.HasSuffix(name, "(*APIRateLimiter).Middleware-fm"):
 				limitAt = i
