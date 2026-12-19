@@ -1,3 +1,4 @@
+import { SITE_ORIGIN } from "@/lib/site";
 import type { BaseLayoutProps } from "fumadocs-ui/layouts/shared";
 import { ArrowUpRight } from "@multica/ui/icons";
 import { MulticaIcon } from "@multica/ui/components/common/multica-icon";
@@ -49,7 +50,7 @@ export const baseOptions: BaseLayoutProps = {
     {
       icon: <MulticaIcon />,
       text: externalLinkText("Multica"),
-      url: "https://multica.ai",
+      url: SITE_ORIGIN,
       external: true,
     },
   ],

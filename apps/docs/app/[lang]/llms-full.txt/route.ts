@@ -4,6 +4,8 @@ import { docsFullMarkdown, markdownResponse } from "@/lib/llms";
 export const revalidate = false;
 
 export function generateStaticParams() {
+  // Generate on first request so the standalone image uses the deployment origin.
+  if (process.env.STANDALONE === "true") return [];
   return i18n.languages.map((lang) => ({ lang }));
 }
 

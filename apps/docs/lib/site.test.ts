@@ -43,6 +43,20 @@ beforeEach(() => {
 });
 
 describe("docsAlternates", () => {
+  it("uses the configured public origin without doubling the trailing slash", async () => {
+    vi.stubEnv("SITE_ORIGIN", "https://docs.example.org/");
+    vi.resetModules();
+    try {
+      const { docsAlternates } = await import("./site");
+      const { canonical, languages } = docsAlternates(["agents"]);
+      expect(canonical).toBe("https://docs.example.org/docs/agents");
+      expect(languages.zh).toBe("https://docs.example.org/docs/zh/agents");
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+
   it("omits Korean hreflang when no Korean MDX file exists for the page", async () => {
     const { docsAlternates } = await import("./site");
 

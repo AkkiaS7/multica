@@ -1,3 +1,7 @@
+{{- $docsUrl := .Values.frontend.config.docsUrl -}}
+{{- if and (default dict .Values.docs).enabled (not $docsUrl) -}}
+{{- $docsUrl = printf "http://%s:3000" (include "multica.docs.fullname" .) -}}
+{{- end -}}
 {{- $frontendImageTag := default .Chart.AppVersion .Values.images.frontend.tag -}}
 {{- $remoteApiUrl := default (printf "http://%s:8080" (include "multica.backend.fullname" .)) .Values.frontend.config.remoteApiUrl -}}
 apiVersion: apps/v1
@@ -34,9 +38,9 @@ spec:
               value: "3000"
             - name: REMOTE_API_URL
               value: {{ $remoteApiUrl | quote }}
-            {{- if .Values.frontend.config.docsUrl }}
+            {{- if $docsUrl }}
             - name: DOCS_URL
-              value: {{ .Values.frontend.config.docsUrl | quote }}
+              value: {{ $docsUrl | quote }}
             {{- end }}
             {{- if .Values.frontend.config.publicApiUrl }}
             - name: NEXT_PUBLIC_API_URL

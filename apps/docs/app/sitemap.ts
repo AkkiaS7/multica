@@ -3,9 +3,10 @@ import { source } from "@/lib/source";
 import { i18n } from "@/lib/i18n";
 import { absoluteDocsUrl } from "@/lib/site";
 
+export const dynamic = "force-dynamic";
+
 /**
- * Dynamic sitemap — pulls the full page list from Fumadocs' source at build
- * time. Each logical page emits one entry; all available language variants
+ * Read the deployment origin at runtime. Each logical page emits one entry; all available language variants
  * are declared as hreflang alternates so Google treats them as the same
  * article, not as duplicates.
  *
