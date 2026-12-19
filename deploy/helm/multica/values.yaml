@@ -200,11 +200,14 @@ backend:
     # MULTICA_VCS_SECRET_KEY through existingSecret before connections work.
     # Set false to hide and reject the integration for this deployment.
     vcsIntegrationEnabled: true
-    # Community theme store (Settings → Appearance → Manage, beta). Always on;
-    # registryUrl points it at another registry's index.json. Empty keeps the
-    # official registry.
+    # Community theme store (Settings → Appearance → Manage, beta). On by
+    # default; registryUrl points it at another registry's index.json (empty
+    # keeps the official registry). disabled: true turns the store off: the
+    # server never contacts the registry and the app hides the browse entry
+    # (MULTICA_THEME_STORE_DISABLED).
     themeStore:
       registryUrl: ""
+      disabled: false
     # Self-hosted public links and entry points, served to the apps through
     # /api/config. Every default keeps the upstream behavior (official links,
     # all entry points shown).

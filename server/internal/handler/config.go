@@ -59,8 +59,9 @@ type AppConfig struct {
 	VCSIntegrationAvailable bool `json:"vcs_integration_available,omitempty"`
 
 	// ThemeStoreEnabled tells the app it can browse and install community
-	// themes through /api/theme-store. Omitted when the store could not start
-	// (an invalid MULTICA_THEME_REGISTRY_URL), and older servers omit it too,
+	// themes through /api/theme-store. Omitted when the store is turned off
+	// (MULTICA_THEME_STORE_DISABLED) or could not start (an invalid
+	// MULTICA_THEME_REGISTRY_URL), and older servers omit it too,
 	// so the app shows no Browse entry and makes no store requests.
 	ThemeStoreEnabled bool `json:"theme_store_enabled,omitempty"`
 
