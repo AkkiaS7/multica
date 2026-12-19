@@ -1,6 +1,9 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 import type { DaemonConfigStatus, DaemonSetupTarget } from "../runtimes/commands";
+import { DEFAULT_PUBLIC_LINKS, type PublicLinks } from "./public-links";
+
+export * from "./public-links";
 
 export type AppConfigLoadStatus = "idle" | "loading" | "ready" | "error";
 
@@ -58,6 +61,10 @@ interface ConfigState {
   // servers and off when the operator turned it off: no Browse entry, no
   // store requests.
   themeStoreEnabled: boolean;
+  // Self-hosted public links and entry-point switches. Defaults keep the
+  // official links and every entry point, as older servers and the managed
+  // cloud omit the fields.
+  publicLinks: PublicLinks;
   setConfigStatus: (status: AppConfigLoadStatus) => void;
   setCdnConfig: (config: { cdnDomain: string; cdnSigned?: boolean }) => void;
   setAttachmentPublicUrl: (url?: string) => void;
@@ -82,6 +89,7 @@ interface ConfigState {
   setIssueCreatePropertiesSupported: (supported?: boolean) => void;
   setCommentDeleteKeepRepliesSupported: (supported?: boolean) => void;
   setThemeStoreEnabled: (enabled?: boolean) => void;
+  setPublicLinks: (links?: PublicLinks) => void;
 }
 
 export const configStore = createStore<ConfigState>((set) => ({
@@ -106,6 +114,7 @@ export const configStore = createStore<ConfigState>((set) => ({
   issueCreatePropertiesSupported: false,
   commentDeleteKeepRepliesSupported: false,
   themeStoreEnabled: false,
+  publicLinks: DEFAULT_PUBLIC_LINKS,
   setConfigStatus: (configStatus) => set({ configStatus }),
   setCdnConfig: ({ cdnDomain, cdnSigned = false }) => set({ cdnDomain, cdnSigned }),
   setAttachmentPublicUrl: (url = "") => set({ attachmentPublicUrl: url }),
@@ -147,6 +156,7 @@ export const configStore = createStore<ConfigState>((set) => ({
   setCommentDeleteKeepRepliesSupported: (supported = false) =>
     set({ commentDeleteKeepRepliesSupported: supported === true }),
   setThemeStoreEnabled: (enabled = false) => set({ themeStoreEnabled: enabled === true }),
+  setPublicLinks: (links = DEFAULT_PUBLIC_LINKS) => set({ publicLinks: links }),
 }));
 
 export function useConfigStore(): ConfigState;
