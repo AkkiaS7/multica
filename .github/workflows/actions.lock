@@ -12,49 +12,20 @@ workflows:
         - 'azure/setup-helm@v4.3.1'
         - 'dorny/paths-filter@v3.0.4'
         - 'pnpm/action-setup@v4.3.0'
-    '.github/workflows/composio-spec-drift.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-go@v5.6.0'
-        - 'actions/setup-node@v6.5.0'
-        - 'actions/upload-artifact@v4.6.2'
-    '.github/workflows/desktop-smoke.yml':
+    '.github/workflows/fork-images.yml':
         - 'actions/checkout@v4.4.0'
-        - 'actions/setup-go@v5.6.0'
-        - 'actions/setup-node@v4.4.0'
-        - 'actions/upload-artifact@v4.6.2'
-        - 'pnpm/action-setup@v4.3.0'
-    '.github/workflows/migration-numbers.yml':
-        - 'actions/checkout@v6.1.0'
-    '.github/workflows/mobile-verify.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-node@v6.5.0'
-        - 'pnpm/action-setup@v4.3.0'
-    '.github/workflows/openclaw-config-smoke.yml':
-        - 'actions/checkout@v6.1.0'
-        - 'actions/setup-go@v5.6.0'
-        - 'actions/setup-node@v6.5.0'
-    '.github/workflows/promote-release.yml':
-        - 'actions/checkout@v4.4.0'
-        - 'actions/setup-node@v4.4.0'
-        - 'pnpm/action-setup@v4.3.0'
+        - 'docker/build-push-action@v6.19.2'
+        - 'docker/setup-buildx-action@v3.12.0'
     '.github/workflows/release.yml':
         - 'actions/checkout@v4.4.0'
         - 'actions/download-artifact@v4.3.0'
         - 'actions/setup-go@v5.6.0'
-        - 'actions/setup-node@v4.4.0'
         - 'actions/upload-artifact@v4.6.2'
-        - 'azure/setup-helm@v4.3.1'
         - 'docker/build-push-action@v6.19.2'
         - 'docker/login-action@v3.7.0'
         - 'docker/metadata-action@v5.10.0'
         - 'docker/setup-buildx-action@v3.12.0'
         - 'goreleaser/goreleaser-action@v6.4.0'
-        - 'pnpm/action-setup@v4.3.0'
-    '.github/workflows/ui-performance.yml':
-        - 'actions/checkout@v4.4.0'
-        - 'actions/setup-node@v4.4.0'
-        - 'actions/upload-artifact@v4.6.2'
-        - 'pnpm/action-setup@v4.3.0'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
@@ -81,11 +52,6 @@ dependencies:
         commit: 'sha1-40f1582b2485089dde7abd97c1529aa768e1baff'
         owner_id: 44036562
         repo_id: 192624594
-    'actions/setup-node@v4.4.0':
-        ref: 'v4.4.0'
-        commit: 'sha1-49933ea5288caeca8642d1e84afbd3f7d6820020'
-        owner_id: 44036562
-        repo_id: 189476904
     'actions/setup-node@v6.5.0':
         ref: 'v6.5.0'
         commit: 'sha1-249970729cb0ef3589644e2896645e5dc5ba9c38'
