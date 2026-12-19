@@ -324,7 +324,7 @@ The backend serves these to the apps through `/api/config`, so changing them nee
 | `MULTICA_GITHUB_STARS_DISABLED` | `true` stops browsers from querying the GitHub API for the star count and hides the star prompts |
 | `MULTICA_CLI_RELEASE_REPO` | GitHub `<owner>/<repo>` whose releases and install scripts the copyable CLI install commands use |
 | `MULTICA_CLI_INSTALL_REF` | Branch or tag the install scripts are fetched from (default `main`) |
-| `MULTICA_LANDING_PAGE_DISABLED` | Frontend: `true` sends logged-out visitors of `/` to `/login` instead of the marketing page |
+| `MULTICA_LANDING_PAGE_DISABLED` | Frontend: `true` sends visitors of the marketing pages (`/`, pricing, download, terms and the rest, in every language) to `/login`; signed-in visitors at `/` still go to their last workspace |
 
 With Compose, `DOCS_URL` from `.env` reaches the backend as well. In the Helm chart these are `backend.config.publicLinks.*` and `frontend.config.landingPageDisabled`; `docs.enabled` or `frontend.config.docsUrl` derives `/docs` the same way.
 

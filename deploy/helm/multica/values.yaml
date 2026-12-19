@@ -296,8 +296,8 @@ frontend:
     # Optional docs origin used by the frontend runtime proxy for /docs.
     # An explicit origin overrides the automatic docs Service URL.
     docsUrl: ""
-    # Send logged-out visitors of / to /login instead of the marketing
-    # landing page (MULTICA_LANDING_PAGE_DISABLED).
+    # Send visitors of the marketing pages (/, pricing, download, terms…) to
+    # /login instead (MULTICA_LANDING_PAGE_DISABLED).
     landingPageDisabled: false
     # Optional browser-visible split-origin overrides. Leave empty for the
     # default same-origin frontend proxy.
