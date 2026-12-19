@@ -212,6 +212,17 @@ func TestPrincipalHoldTracksConnectionsOfAnAccount(t *testing.T) {
 		Release: func(u string) { mu.Lock(); held[u]--; mu.Unlock() },
 	})
 	count := func(u string) int { mu.Lock(); defer mu.Unlock(); return held[u] }
+	// snapshot copies held under mu: the hub's goroutines retain and release
+	// concurrently, so the map is never read or formatted outside the lock.
+	snapshot := func() map[string]int {
+		mu.Lock()
+		defer mu.Unlock()
+		out := make(map[string]int, len(held))
+		for u, n := range held {
+			out[u] = n
+		}
+		return out
+	}
 
 	const owner = "55555555-5555-5555-5555-555555555555"
 	userConn := dialDaemonTestConn(t, hub, ClientIdentity{UserID: owner, RuntimeIDs: []string{"rt-1"}})
@@ -221,8 +232,8 @@ func TestPrincipalHoldTracksConnectionsOfAnAccount(t *testing.T) {
 	if got := count(owner); got != 2 {
 		t.Fatalf("holds for the account = %d, want 2", got)
 	}
-	if len(held) != 1 {
-		t.Fatalf("holds = %v, want only the account", held)
+	if holds := snapshot(); len(holds) != 1 {
+		t.Fatalf("holds = %v, want only the account", holds)
 	}
 
 	userConn.Close()
