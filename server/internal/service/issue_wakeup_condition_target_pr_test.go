@@ -159,3 +159,30 @@ func TestWakeupConditionTargetPRValidation(t *testing.T) {
 		t.Fatalf("stored condition %s (%v)", w.Condition, err)
 	}
 }
+
+// A named PR is looked up only among the rule's own workspace mirrors: the
+// same owner/repo#N mirrored by another workspace can neither be registered
+// against nor satisfy a rule.
+func TestWakeupConditionTargetPRWorkspaceIsolation(t *testing.T) {
+	f, s, issue, agent := conditionFixture(t)
+	other, _, otherIssue, _ := conditionFixture(t)
+	foreign := targetPRFixture(t, other, otherIssue, "shared", 9, "merged", true)
+	other.Exec(t, "UPDATE github_pull_request SET updated_at=now()+interval '1 hour' WHERE id=$1", foreign)
+
+	in := targetPRCondition(t, "fixture/shared", 9, "merged")
+	in.AgentID = agent
+	if _, err := s.Create(context.Background(), issue, parseTestUUID(t, f.UserID), pgtype.UUID{}, in); !errors.Is(err, ErrWakeupInput) {
+		t.Fatalf("a PR mirrored only by another workspace was accepted: err = %v", err)
+	}
+
+	own := targetPRFixture(t, f, issue, "shared", 9, "open", false)
+	w := wakeCreate(t, f, s, issue, in)
+	if got := wakeTick(t, f, s, w.ID); got.LastError.Valid || wakeRuns(t, f, w.ID) != 0 {
+		t.Fatalf("another workspace's merged mirror fired the rule: runs=%d error=%+v", wakeRuns(t, f, w.ID), got.LastError)
+	}
+	f.Exec(t, "UPDATE github_pull_request SET state='merged' WHERE id=$1", own)
+	wakeTick(t, f, s, w.ID)
+	if n := wakeRuns(t, f, w.ID); n != 1 {
+		t.Fatalf("after the workspace's own mirror merged: %d runs, want 1", n)
+	}
+}
