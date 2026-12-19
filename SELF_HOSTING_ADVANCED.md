@@ -323,7 +323,7 @@ The backend serves these to the apps through `/api/config`, so changing them nee
 | `MULTICA_HIDE_OFFICIAL_LINKS` | `true` hides the official pricing, download, changelog and Discord entries |
 | `MULTICA_GITHUB_STARS_DISABLED` | `true` stops browsers from querying the GitHub API for the star count and hides the star prompts |
 | `MULTICA_CLI_RELEASE_REPO` | GitHub `<owner>/<repo>` whose releases and install scripts the copyable CLI install commands use |
-| `MULTICA_CLI_INSTALL_REF` | Branch or tag the install scripts are fetched from (default `main`) |
+| `MULTICA_CLI_INSTALL_REF` | Branch or tag the install scripts are fetched from (default `main`). Set it together with `MULTICA_CLI_RELEASE_REPO` when the repository's `main` does not carry the installer you want, for example a fork's release branch or version tag; the copyable commands then pass it to the scripts as `MULTICA_INSTALL_REF` so their printed reinstall and stop commands keep the same source |
 | `MULTICA_LANDING_PAGE_DISABLED` | Frontend: `true` sends visitors of the marketing pages (`/`, pricing, download, terms and the rest, in every language) to `/login`; signed-in visitors at `/` still go to their last workspace |
 
 With Compose, `DOCS_URL` from `.env` reaches the backend as well. In the Helm chart these are `backend.config.publicLinks.*` and `frontend.config.landingPageDisabled`; `docs.enabled` or `frontend.config.docsUrl` derives `/docs` the same way.
@@ -331,7 +331,7 @@ With Compose, `DOCS_URL` from `.env` reaches the backend as well. In the Helm ch
 The install scripts read the same source from the environment: `MULTICA_RELEASE_REPO` (`<owner>/<repo>`, which also skips Homebrew), `MULTICA_INSTALL_REF` for the printed commands, and, in `install.sh`, `MULTICA_APP_URL` for the token settings hint.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/<ref>/scripts/install.sh | MULTICA_RELEASE_REPO=<owner>/<repo> bash
+curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/<ref>/scripts/install.sh | MULTICA_RELEASE_REPO=<owner>/<repo> MULTICA_INSTALL_REF=<ref> bash
 ```
 
 ### Private CA Certificates (Optional)
