@@ -281,7 +281,7 @@ Set them together. A secret with no running collab service leaves every editor w
 
 ### Docs Site (Optional)
 
-When `DOCS_URL` is set, the frontend serves `/docs` on your own origin by proxying `/docs/*` to it, so the docs match the version you run (in-app help links still point to the public docs site). `docker-compose.selfhost.docs.yml` adds a `docs` service that builds the docs site from this checkout (`Dockerfile.docs`) and runs it without publishing a port. Layer it on top of the Compose files your deployment already uses (for example `docker-compose.selfhost.yml`, plus `docker-compose.selfhost.build.yml` if you build from source), and set `DOCS_URL=http://docs:3000` in `.env`.
+When `DOCS_URL` is set, the frontend serves `/docs` on your own origin by proxying `/docs/*` to it, so the docs match the version you run. With `DOCS_URL` set on the backend too, in-app help links point to `/docs` (see [Self-hosted Links and Entry Points](#self-hosted-links-and-entry-points-optional)). `docker-compose.selfhost.docs.yml` adds a `docs` service that builds the docs site from this checkout (`Dockerfile.docs`) and runs it without publishing a port. Layer it on top of the Compose files your deployment already uses (for example `docker-compose.selfhost.yml`, plus `docker-compose.selfhost.build.yml` if you build from source), and set `DOCS_URL=http://docs:3000` in `.env`.
 
 **If you run Compose with `-f` flags** (as the `make selfhost*` targets do), add the docs file to the same list. The `make` targets do not include it, so run Compose directly:
 
@@ -309,6 +309,30 @@ DOCS_URL=http://docs:3000
 To disable it, run `docker compose rm -sf docs`, then remove the docs file from `COMPOSE_FILE` and delete `DOCS_URL` before `docker compose up -d`. Do not unset `COMPOSE_FILE` entirely: without it (and without `-f`), Compose reads the development `docker-compose.yml` instead.
 
 The image is built locally and is not pulled from a registry; `--build` rebuilds it after you update the checkout so the docs match the release you run.
+
+### Self-hosted Links and Entry Points (Optional)
+
+The backend serves these to the apps through `/api/config`, so changing them needs a backend restart but no frontend rebuild. Leaving them empty keeps the default links and entry points. Invalid values are ignored.
+
+| Variable | Description |
+|----------|-------------|
+| `MULTICA_DOCS_URL` | Docs root for in-app help links and docs links the server writes (for example in rate-limit errors): an absolute `http(s)` URL or a same-origin path such as `/docs`. Empty derives `/docs` when `DOCS_URL` is set. A same-origin path is sent as an absolute URL when `MULTICA_APP_URL` (or `FRONTEND_ORIGIN`) is set. |
+| `MULTICA_SUPPORT_EMAIL` | Contact address in account emails |
+| `MULTICA_FEEDBACK_URL` | Link shown in the feedback dialog instead of the public issue tracker |
+| `MULTICA_FEEDBACK_DISABLED` | `true` hides the feedback entry points |
+| `MULTICA_HIDE_OFFICIAL_LINKS` | `true` hides the official pricing, download, changelog and Discord entries |
+| `MULTICA_GITHUB_STARS_DISABLED` | `true` stops browsers from querying the GitHub API for the star count and hides the star prompts |
+| `MULTICA_CLI_RELEASE_REPO` | GitHub `<owner>/<repo>` whose releases and install scripts the copyable CLI install commands use |
+| `MULTICA_CLI_INSTALL_REF` | Branch or tag the install scripts are fetched from (default `main`) |
+| `MULTICA_LANDING_PAGE_DISABLED` | Frontend: `true` sends logged-out visitors of `/` to `/login` instead of the marketing page |
+
+With Compose, `DOCS_URL` from `.env` reaches the backend as well. In the Helm chart these are `backend.config.publicLinks.*` and `frontend.config.landingPageDisabled`; `frontend.config.docsUrl` derives `/docs` the same way.
+
+The install scripts read the same source from the environment: `MULTICA_RELEASE_REPO` (`<owner>/<repo>`, which also skips Homebrew), `MULTICA_INSTALL_REF` for the printed commands, and, in `install.sh`, `MULTICA_APP_URL` for the token settings hint.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/<owner>/<repo>/<ref>/scripts/install.sh | MULTICA_RELEASE_REPO=<owner>/<repo> bash
+```
 
 ### Private CA Certificates (Optional)
 
