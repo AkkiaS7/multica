@@ -1,6 +1,8 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { cliInstallCommands, type CliInstallCommands } from "@multica/core/config";
+import { useCliInstallCommands } from "./public-links";
 import {
   Tabs,
   TabsContent,
@@ -16,15 +18,14 @@ import {
  * commands from here instead of each hardcoding a string, which is how Windows
  * silently went missing from all of them while scripts/install.ps1 sat in the
  * repo. The scripts' own headers are the source of truth.
+ *
+ * These are the official commands; a self-hosted deployment can point them at
+ * its own release repository through `/api/config`, which `CliInstallCommand`
+ * applies.
  */
-export const CLI_INSTALL_COMMANDS = {
-  macosLinux:
-    "curl -fsSL https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.sh | bash",
-  windows:
-    "irm https://raw.githubusercontent.com/multica-ai/multica/main/scripts/install.ps1 | iex",
-} as const;
+export const CLI_INSTALL_COMMANDS: Readonly<CliInstallCommands> = cliInstallCommands(null);
 
-export type CliInstallPlatform = keyof typeof CLI_INSTALL_COMMANDS;
+export type CliInstallPlatform = keyof CliInstallCommands;
 
 /** Tab order. macOS / Linux stays first so the default matches the old single command. */
 const PLATFORMS = [
@@ -58,6 +59,7 @@ export function CliInstallCommand({
   classNames?: { list?: string; trigger?: string };
   children: (command: string) => ReactNode;
 }) {
+  const commands = useCliInstallCommands();
   return (
     <Tabs defaultValue={PLATFORMS[0]}>
       <TabsList
@@ -77,7 +79,7 @@ export function CliInstallCommand({
       </TabsList>
       {PLATFORMS.map((platform) => (
         <TabsContent key={platform} value={platform}>
-          {children(CLI_INSTALL_COMMANDS[platform])}
+          {children(commands[platform])}
         </TabsContent>
       ))}
     </Tabs>
