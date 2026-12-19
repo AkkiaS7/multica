@@ -264,9 +264,9 @@ type Handler struct {
 	// Collab is the live co-editing service for docs. Nil turns live editing
 	// off: docs save through the REST autosave path.
 	Collab *collab.Client
-	// ThemeStore serves the community theme registry. Nil only when
-	// MULTICA_THEME_REGISTRY_URL is invalid: its routes return 404 and
-	// /api/config omits it.
+	// ThemeStore serves the community theme registry. Nil when
+	// MULTICA_THEME_STORE_DISABLED is set or MULTICA_THEME_REGISTRY_URL is
+	// invalid: its routes return 404 and /api/config omits it.
 	ThemeStore *themestore.Store
 	// IssueStatusCatalog reads the workspace status catalog. Defaults to
 	// Queries; a test can substitute a counting wrapper to assert HOW MANY

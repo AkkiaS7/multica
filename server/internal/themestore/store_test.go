@@ -285,3 +285,14 @@ func TestLRUEvictsLeastRecentlyUsed(t *testing.T) {
 		t.Fatal("an entry larger than the cache must not be stored")
 	}
 }
+
+func TestDisabled(t *testing.T) {
+	for value, want := range map[string]bool{
+		"": false, "false": false, "0": false, "no": false, "yes": false,
+		"true": true, "1": true, "TRUE": true, " True ": true,
+	} {
+		if got := Disabled(value); got != want {
+			t.Errorf("Disabled(%q) = %v, want %v", value, got, want)
+		}
+	}
+}

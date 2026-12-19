@@ -62,6 +62,22 @@ var (
 	relativeFile = regexp.MustCompile(`^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*\.(png|jpg|jpeg|webp)$`)
 )
 
+// DisabledEnv names the deployment switch that turns the store off. When it
+// is "true" or "1" the server builds no Store at all, so it never contacts the
+// registry (index, zips or screenshots): the /api/theme-store routes answer
+// 404 and /api/config omits theme_store_enabled, which hides the app's Browse
+// entry. Unset or any other value keeps the store on (the default).
+const DisabledEnv = "MULTICA_THEME_STORE_DISABLED"
+
+// Disabled reports whether a DisabledEnv value turns the store off.
+func Disabled(value string) bool {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "true", "1":
+		return true
+	}
+	return false
+}
+
 // Modes a theme can support and have screenshots for.
 var Modes = []string{"light", "dark"}
 

@@ -207,6 +207,10 @@ require_rendered_value "$links_config" 'MULTICA_HIDE_OFFICIAL_LINKS: "true"'
 require_rendered_value "$links_config" 'MULTICA_GITHUB_STARS_DISABLED: "true"'
 require_rendered_value "$links_config" 'MULTICA_CLI_RELEASE_REPO: "example-org/multica-fork"'
 require_rendered_value "$links_config" 'MULTICA_CLI_INSTALL_REF: "selfhost"'
+# Theme store: on by default; themeStore.disabled turns it off.
+require_rendered_value "$default_config" 'MULTICA_THEME_STORE_DISABLED: "false"'
+theme_off_config="$(helm template multica "$CHART_DIR" --show-only templates/configmap.yaml --set backend.config.themeStore.disabled=true)"
+require_rendered_value "$theme_off_config" 'MULTICA_THEME_STORE_DISABLED: "true"'
 default_frontend="$(helm template multica "$CHART_DIR" --show-only templates/frontend.yaml)"
 reject_rendered_value "$default_frontend" 'MULTICA_LANDING_PAGE_DISABLED'
 landing_frontend="$(helm template multica "$CHART_DIR" --show-only templates/frontend.yaml --set frontend.config.landingPageDisabled=true)"

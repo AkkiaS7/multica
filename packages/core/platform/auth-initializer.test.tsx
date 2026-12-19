@@ -306,6 +306,21 @@ describe("AuthInitializer recovery", () => {
     configStore.getState().setPublicLinks(DEFAULT_PUBLIC_LINKS);
   });
 
+  it.each([
+    { name: "serves the store", response: { theme_store_enabled: true }, enabled: true },
+    { name: "omits the store flag", response: {}, enabled: false },
+    { name: "turns the store off", response: { theme_store_enabled: false }, enabled: false },
+  ])("publishes the theme store switch when the server $name", async ({ response, enabled }) => {
+    configStore.getState().setThemeStoreEnabled(!enabled);
+    renderInitializer({ api: makeApiWithConfigResponse(response) });
+
+    await waitFor(() => {
+      expect(configStore.getState().daemonConfigStatus).toBe("ready");
+    });
+    expect(configStore.getState().themeStoreEnabled).toBe(enabled);
+    configStore.getState().setThemeStoreEnabled(false);
+  });
+
   it("keeps the token and recovers on the online event after a network failure", async () => {
     const storage = makeStorage({ multica_token: "token-1" });
     const getMe = vi

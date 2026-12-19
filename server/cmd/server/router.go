@@ -3429,10 +3429,16 @@ func optionalUUID(s string) pgtype.UUID {
 	return util.MustParseUUID(s)
 }
 
-// themeStoreFromEnv builds the community theme store, which is always on.
-// MULTICA_THEME_REGISTRY_URL points it at another registry's index.json. A
+// themeStoreFromEnv builds the community theme store, which is on by default.
+// MULTICA_THEME_STORE_DISABLED=true (or 1) turns it off explicitly: no store
+// is built, so the server never contacts the registry. Otherwise
+// MULTICA_THEME_REGISTRY_URL points it at another registry's index.json, and a
 // URL that does not parse turns the store off rather than failing the boot.
 func themeStoreFromEnv() *themestore.Store {
+	if themestore.Disabled(os.Getenv(themestore.DisabledEnv)) {
+		slog.Info("theme store: turned off by " + themestore.DisabledEnv)
+		return nil
+	}
 	store, err := themestore.New(themestore.Config{
 		IndexURL: strings.TrimSpace(os.Getenv("MULTICA_THEME_REGISTRY_URL")),
 	})

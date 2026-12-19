@@ -229,9 +229,11 @@ services:
       MULTICA_VCS_INTEGRATION_ENABLED: ${MULTICA_VCS_INTEGRATION_ENABLED:-true}
       # VCS integration at-rest encryption key for token-based providers
       MULTICA_VCS_SECRET_KEY: ${MULTICA_VCS_SECRET_KEY:-}
-      # Community theme store (Settings → Appearance → Manage). Always on; the
-      # registry URL points it at another registry's index.json.
+      # Community theme store (Settings → Appearance → Manage). On by default;
+      # the registry URL points it at another registry's index.json, and
+      # MULTICA_THEME_STORE_DISABLED=true turns it off.
       MULTICA_THEME_REGISTRY_URL: ${MULTICA_THEME_REGISTRY_URL:-}
+      MULTICA_THEME_STORE_DISABLED: ${MULTICA_THEME_STORE_DISABLED:-}
       # Self-hosted links and entry points served through /api/config; see
       # .env.example. DOCS_URL only tells the backend the frontend serves /docs.
       DOCS_URL: ${DOCS_URL:-}
