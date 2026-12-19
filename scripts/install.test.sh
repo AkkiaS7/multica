@@ -888,6 +888,103 @@ test_with_server_stops_without_compose_v2() {
   _require_compose_preflight_failure "$tmp" "no compose v2" "Docker Compose v2 is required" || return 1
 }
 
+test_custom_release_repo_installs_from_fork_and_skips_brew() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  _setup_sandbox "$tmp"
+  # Record every curl call, then delegate to the sandbox stub.
+  mv "$tmp/stub-bin/curl" "$tmp/stub-bin/curl-real"
+  cat >"$tmp/stub-bin/curl" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$MULTICA_TEST_CURL_LOG"
+exec "$(dirname "$0")/curl-real" "$@"
+STUB
+  chmod +x "$tmp/stub-bin/curl"
+  cat >"$tmp/stub-bin/brew" <<'STUB'
+#!/usr/bin/env bash
+echo "brew must not be used for a custom release repository" >&2
+exit 99
+STUB
+  chmod +x "$tmp/stub-bin/brew"
+
+  if ! PATH="$tmp/stub-bin:$tmp/install-bin:/usr/bin:/bin" \
+    MULTICA_BIN_DIR="$tmp/install-bin" \
+    MULTICA_TEST_ARCHIVE="$tmp/multica.tar.gz" \
+    MULTICA_TEST_CURL_LOG="$tmp/curl.log" \
+    MULTICA_RELEASE_REPO="example-org/multica-fork" \
+    MULTICA_INSTALL_REF="selfhost" \
+    MULTICA_APP_URL="https://app.example.test/" \
+    SSH_CONNECTION="192.0.2.10 54321 198.51.100.20 22" \
+    bash "$ROOT_DIR/scripts/install.sh" >"$tmp/install.out" 2>"$tmp/install.err"; then
+    echo "install.sh with a custom release repo exited non-zero" >&2
+    cat "$tmp/install.out" "$tmp/install.err" >&2 || true
+    return 1
+  fi
+
+  if [[ ! -x "$tmp/install-bin/multica" ]]; then
+    echo "expected release binary at $tmp/install-bin/multica" >&2
+    return 1
+  fi
+  if ! grep -q "https://github.com/example-org/multica-fork/releases/latest" "$tmp/curl.log" ||
+    ! grep -q "https://github.com/example-org/multica-fork/releases/download/v0.3.2/multica-cli-0.3.2-" "$tmp/curl.log"; then
+    echo "expected latest lookup and download from the custom release repo" >&2
+    cat "$tmp/curl.log" >&2 || true
+    return 1
+  fi
+  if grep -q "multica-ai/multica" "$tmp/curl.log"; then
+    echo "did not expect requests to the official repository" >&2
+    cat "$tmp/curl.log" >&2 || true
+    return 1
+  fi
+  if ! grep -qF "https://app.example.test/settings?tab=tokens" "$tmp/install.out"; then
+    echo "expected the token hint to use MULTICA_APP_URL" >&2
+    cat "$tmp/install.out" >&2 || true
+    return 1
+  fi
+  if ! grep -qF "curl -fsSL https://raw.githubusercontent.com/example-org/multica-fork/selfhost/scripts/install.sh | MULTICA_RELEASE_REPO=example-org/multica-fork MULTICA_INSTALL_REF=selfhost MULTICA_APP_URL=https://app.example.test bash -s -- --with-server" "$tmp/install.out"; then
+    echo "expected the printed self-host command to keep the custom source" >&2
+    cat "$tmp/install.out" >&2 || true
+    return 1
+  fi
+}
+
+test_invalid_install_overrides_are_rejected() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  _setup_sandbox "$tmp"
+  local case_env
+  for case_env in \
+    'MULTICA_RELEASE_REPO=multica-ai/multica;touch-pwned' \
+    'MULTICA_RELEASE_REPO=no-slash' \
+    'MULTICA_RELEASE_REPO=owner/..' \
+    'MULTICA_INSTALL_REF=../main' \
+    'MULTICA_INSTALL_REF=$(id)' \
+    'MULTICA_APP_URL=javascript:alert(1)' \
+    'MULTICA_APP_URL=https://app.example.test/?next=x'; do
+    if env PATH="$tmp/stub-bin:$tmp/install-bin:/usr/bin:/bin" \
+      MULTICA_BIN_DIR="$tmp/install-bin" \
+      MULTICA_TEST_ARCHIVE="$tmp/multica.tar.gz" \
+      "$case_env" \
+      bash "$ROOT_DIR/scripts/install.sh" >"$tmp/install.out" 2>"$tmp/install.err"; then
+      echo "install.sh accepted invalid override: $case_env" >&2
+      return 1
+    fi
+    if ! grep -q "^Invalid MULTICA_" "$tmp/install.err"; then
+      echo "expected a validation error for: $case_env" >&2
+      cat "$tmp/install.err" >&2 || true
+      return 1
+    fi
+    if [[ -e "$tmp/install-bin/multica" ]]; then
+      echo "installer must not install anything after rejecting: $case_env" >&2
+      return 1
+    fi
+  done
+}
+
 test_brew_install_failure_falls_back_to_release_binary
 test_brew_tap_failure_falls_back_to_release_binary
 test_remote_ssh_install_prints_token_login_hint
@@ -902,4 +999,6 @@ test_with_server_stops_on_compose_too_old_for_name
 test_with_server_stops_without_compose_v2
 test_with_server_fails_when_checkout_does_not_land
 test_cli_lookup_failure_does_not_claim_up_to_date
+test_custom_release_repo_installs_from_fork_and_skips_brew
+test_invalid_install_overrides_are_rejected
 echo "install.sh tests passed"
