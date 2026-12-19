@@ -121,6 +121,7 @@ services:
       MULTICA_DATABASE_CONNECT_TIMEOUT: ${MULTICA_DATABASE_CONNECT_TIMEOUT:-5s}
       MULTICA_SHUTDOWN_HOLD_DURATION: ${MULTICA_SHUTDOWN_HOLD_DURATION:-}
       MULTICA_RUNTIME_RECONNECT_GRACE: ${MULTICA_RUNTIME_RECONNECT_GRACE:-}
+      MULTICA_AUTOPILOT_SCHEDULE_JITTER: ${MULTICA_AUTOPILOT_SCHEDULE_JITTER:-}
       ALLOW_SIGNUP: ${ALLOW_SIGNUP:-true}
       ALLOWED_EMAILS: ${ALLOWED_EMAILS:-}
       ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:-}
@@ -177,6 +178,13 @@ services:
       # limiter without Redis. Behind a reverse proxy, set its verified CIDRs
       # and have the ingress supply the client X-Forwarded-For address.
       RATE_LIMIT_TRUSTED_PROXIES: ${RATE_LIMIT_TRUSTED_PROXIES:-}
+      # Hourly API request limits, leaky bucket (needs REDIS_URL). Empty or 0
+      # = unlimited; see .env.example for what each one counts.
+      RATE_LIMIT_API_PAT_PER_HOUR: ${RATE_LIMIT_API_PAT_PER_HOUR:-}
+      RATE_LIMIT_API_SESSION_PER_HOUR: ${RATE_LIMIT_API_SESSION_PER_HOUR:-}
+      RATE_LIMIT_API_TASK_PER_HOUR: ${RATE_LIMIT_API_TASK_PER_HOUR:-}
+      RATE_LIMIT_API_UNAUTHENTICATED_PER_HOUR: ${RATE_LIMIT_API_UNAUTHENTICATED_PER_HOUR:-}
+      RATE_LIMIT_API_ACTION: ${RATE_LIMIT_API_ACTION:-}
       # Server-side LLM layer, backing internal helpers such as chat title
       # generation. Both the API key and the base URL empty = layer disabled,
       # and callers fall back silently rather than failing. MULTICA_LLM_MAX_RETRIES
@@ -264,7 +272,7 @@ services:
       # Feature flags, documented in .env.example. Each is passed only when
       # set: an empty FF_ value would pin the flag off instead of leaving the
       # default. Live issue descriptions are off until
-      # FF_ISSUE_DESCRIPTION_LIVE=true; the other two are kill switches for
+      # FF_ISSUE_DESCRIPTION_LIVE=true; the others are kill switches for
       # features that are on by default.
       FF_ISSUE_DESCRIPTION_LIVE:
       FF_LOCAL_SEARCH_INDEX:
