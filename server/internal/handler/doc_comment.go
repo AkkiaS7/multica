@@ -101,33 +101,38 @@ func (h *Handler) CreateDocComment(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// The body is read and checked before the transaction opens, but a
+	// rejected body is reported only after the access check below, so a
+	// caller who cannot see the doc gets 404 before any 400 or 403.
 	var req CreateDocCommentRequest
+	var reqStatus int
+	var reqError string
 	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid request body")
-		return
+		reqStatus, reqError = http.StatusBadRequest, "invalid request body"
 	}
 	content := strings.TrimSpace(strings.ReplaceAll(req.Content, "\x00", ""))
-	if content == "" || utf8.RuneCountInString(content) > docCommentMaxContent {
-		writeError(w, http.StatusBadRequest, "content must be 1 to 20000 characters")
-		return
+	if reqError == "" && (content == "" || utf8.RuneCountInString(content) > docCommentMaxContent) {
+		reqStatus, reqError = http.StatusBadRequest, "content must be 1 to 20000 characters"
 	}
 	actorType, actorID := h.resolveActor(r, userID, workspaceID)
-	if actorType != "member" && req.ParentID == nil {
-		writeError(w, http.StatusForbidden, "agents can only reply in an existing discussion")
-		return
+	if reqError == "" && actorType != "member" && req.ParentID == nil {
+		reqStatus, reqError = http.StatusForbidden, "agents can only reply in an existing discussion"
 	}
 	// Everything read through the pool (the viewer, the run's task) is read
 	// before the transaction opens, so the request never holds the doc row
 	// lock while waiting for a second connection.
 	viewer := h.docViewerID(r)
 	var runTask *db.AgentTaskQueue
-	if actorType == "agent" {
-		task, ok := h.loadDocReplyTask(w, r)
-		if !ok {
-			return
+	var taskStatus int
+	var taskError string
+	if reqError == "" && actorType == "agent" {
+		task, status, msg := h.loadDocReplyTask(r)
+		if msg != "" {
+			taskStatus, taskError = status, msg
+		} else {
+			runTask = &task
 		}
-		runTask = &task
 	}
 	// The access check and the insert share one transaction holding the doc
 	// row, so a doc made private (or deleted) concurrently is either seen here
@@ -142,6 +147,14 @@ func (h *Handler) CreateDocComment(w http.ResponseWriter, r *http.Request) {
 	qtx := h.Queries.WithTx(tx)
 	doc, ok := h.lockDocForWrite(w, r, qtx, wsUUID, viewer, "failed to create comment")
 	if !ok {
+		return
+	}
+	if reqError != "" {
+		writeError(w, reqStatus, reqError)
+		return
+	}
+	if taskError != "" {
+		writeError(w, taskStatus, taskError)
 		return
 	}
 	params := db.CreateDocCommentParams{
@@ -233,23 +246,21 @@ func docRunMayReply(w http.ResponseWriter, task db.AgentTaskQueue, doc db.Doc, r
 }
 
 // loadDocReplyTask reads the run behind an agent reply once, before the
-// reply's transaction opens.
-func (h *Handler) loadDocReplyTask(w http.ResponseWriter, r *http.Request) (db.AgentTaskQueue, bool) {
+// reply's transaction opens. A failure is returned as a status and message
+// so the caller can report it after the doc access check.
+func (h *Handler) loadDocReplyTask(r *http.Request) (db.AgentTaskQueue, int, string) {
 	taskUUID, err := util.ParseUUID(r.Header.Get("X-Task-ID"))
 	if err != nil {
-		writeError(w, http.StatusForbidden, "agent replies need the run that writes them")
-		return db.AgentTaskQueue{}, false
+		return db.AgentTaskQueue{}, http.StatusForbidden, "agent replies need the run that writes them"
 	}
 	task, err := h.Queries.GetAgentTask(r.Context(), taskUUID)
 	if err != nil {
 		if isNotFound(err) {
-			writeError(w, http.StatusForbidden, "agent replies need the run that writes them")
-		} else {
-			writeError(w, http.StatusInternalServerError, "failed to create comment")
+			return db.AgentTaskQueue{}, http.StatusForbidden, "agent replies need the run that writes them"
 		}
-		return db.AgentTaskQueue{}, false
+		return db.AgentTaskQueue{}, http.StatusInternalServerError, "failed to create comment"
 	}
-	return task, true
+	return task, 0, ""
 }
 
 func (h *Handler) loadDocComment(w http.ResponseWriter, r *http.Request, q *db.Queries, doc db.Doc) (db.DocComment, bool) {
