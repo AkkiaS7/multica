@@ -74,6 +74,7 @@ describe("CliInstallCommand with a configured release repository", () => {
       ...DEFAULT_PUBLIC_LINKS,
       cliInstall: {
         releaseRepo: "example-org/multica",
+        installRef: "main",
         scriptUrl: "https://raw.githubusercontent.com/example-org/multica/main/scripts/install.sh",
         ps1Url: "https://raw.githubusercontent.com/example-org/multica/main/scripts/install.ps1",
       },
