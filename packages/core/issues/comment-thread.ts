@@ -30,6 +30,7 @@ export function commentToTimelineEntry(c: Comment): TimelineEntry {
     supplement_failure_reason: c.supplement_failure_reason,
     supplement_delivered_at: c.supplement_delivered_at,
     deleted_at: c.deleted_at,
+    reply_source: c.reply_source,
     question: c.question,
     question_answer: c.question_answer,
     question_answered_at: c.question_answered_at,

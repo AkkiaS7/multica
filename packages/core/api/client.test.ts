@@ -1730,6 +1730,35 @@ describe("ApiClient", () => {
     ]);
   });
 
+  it("sends reply_source only for a reply, and never for an edit preview", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ agents: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new ApiClient("https://api.example.test");
+    await client.previewCommentTriggers("issue-1", "hello", "root-1", undefined, "thread_input");
+    await client.previewCommentTriggers("issue-1", "hello", "root-1", "comment-1", "thread_input");
+    await client.previewCommentTriggers("issue-1", "hello", "root-1", undefined, "thread_input", ["agent-1"]);
+    await client.previewCommentTriggers("issue-1", "hello", "root-1", "comment-1", undefined, ["agent-1"]);
+    await client.createComment("issue-1", "hello", "comment", "root-1", undefined, undefined, undefined, undefined, "thread_input");
+    await client.createComment("issue-1", "hello", "comment", undefined, undefined, undefined, undefined, undefined, "thread_input");
+    await client.createComment("issue-1", "hello", "comment", "root-1", undefined, undefined, undefined, undefined, undefined, ["agent-1"]);
+
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+      { content: "hello", parent_id: "root-1", reply_source: "thread_input" },
+      { content: "hello", parent_id: "root-1", editing_comment_id: "comment-1" },
+      { content: "hello", parent_id: "root-1", reply_source: "thread_input", only_agent_ids: ["agent-1"] },
+      { content: "hello", parent_id: "root-1", editing_comment_id: "comment-1" },
+      { content: "hello", type: "comment", parent_id: "root-1", reply_source: "thread_input" },
+      { content: "hello", type: "comment" },
+      { content: "hello", type: "comment", parent_id: "root-1", only_agent_ids: ["agent-1"] },
+    ]);
+  });
+
   describe("getAttachment", () => {
     it("uses the attachment-owned workspace endpoint for Markdown downloads", async () => {
       const fetchMock = vi.fn().mockResolvedValue(

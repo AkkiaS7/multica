@@ -94,6 +94,7 @@ import type {
   IssueUnread,
   AgentQuestionAnswerItem,
   Comment,
+  CommentReplySource,
   CommentTriggerPreview,
   IssueTriggerPreview,
   IssueTriggerPreviewParams,
@@ -2361,6 +2362,8 @@ export class ApiClient {
      * timed-out POST that already committed cannot create a duplicate.
      */
     idempotencyKey?: string,
+    replySource?: CommentReplySource,
+    onlyAgentIds?: string[],
   ): Promise<Comment> {
     return this.fetch(`/api/issues/${issueId}/comments`, {
       method: "POST",
@@ -2376,11 +2379,15 @@ export class ApiClient {
         ...(attachmentIds?.length ? { attachment_ids: attachmentIds } : {}),
         ...(suppressAgentIds?.length ? { suppress_agent_ids: suppressAgentIds } : {}),
         ...(steerTaskIds?.length ? { steer_task_ids: steerTaskIds } : {}),
+        // Only meaningful on a reply.
+        ...(parentId && replySource ? { reply_source: replySource } : {}),
+        // The server starts no agent outside this list.
+        ...(onlyAgentIds?.length ? { only_agent_ids: onlyAgentIds } : {}),
       }),
     });
   }
 
-  async previewCommentTriggers(issueId: string, content: string, parentId?: string, editingCommentId?: string): Promise<CommentTriggerPreview> {
+  async previewCommentTriggers(issueId: string, content: string, parentId?: string, editingCommentId?: string, replySource?: CommentReplySource, onlyAgentIds?: string[]): Promise<CommentTriggerPreview> {
     const raw = await this.fetch<unknown>(`/api/issues/${issueId}/comments/trigger-preview`, {
       method: "POST",
       readOnly: true,
@@ -2388,6 +2395,9 @@ export class ApiClient {
         content,
         ...(parentId ? { parent_id: parentId } : {}),
         ...(editingCommentId ? { editing_comment_id: editingCommentId } : {}),
+        // An edit keeps its stored source server-side.
+        ...(parentId && !editingCommentId && replySource ? { reply_source: replySource } : {}),
+        ...(!editingCommentId && onlyAgentIds?.length ? { only_agent_ids: onlyAgentIds } : {}),
       }),
     });
     return parseWithFallback(raw, CommentTriggerPreviewSchema, { agents: [] }, {

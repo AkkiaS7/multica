@@ -101,6 +101,8 @@ export interface Comment extends AgentQuestionFields {
   // server keeps an empty tombstone so the replies keep their parent. Older
   // servers omit it.
   deleted_at?: string | null;
+  // Set only on a reply typed into a thread's input box.
+  reply_source?: CommentReplySource | null;
   // Per-target result of every explicit @agent / @squad mention in this comment
   // (MUL-4525 §2). Present only on create/edit responses; older servers omit it.
   trigger_outcomes?: CommentTriggerOutcome[];
@@ -154,6 +156,14 @@ export interface CommentTriggerPreviewAgent {
   source: CommentTriggerSource | string;
   reason: string;
 }
+
+/**
+ * How a reply was composed. `thread_input` is a reply
+ * typed into a thread's own input box without aiming it at one comment; the
+ * server then routes a plain reply in an agent-started thread to the issue's
+ * assignee instead of the thread root's author.
+ */
+export type CommentReplySource = "thread_input";
 
 export interface CommentTriggerPreview {
   agents: CommentTriggerPreviewAgent[];

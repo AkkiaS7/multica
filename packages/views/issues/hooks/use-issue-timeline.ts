@@ -9,6 +9,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import type {
   Attachment,
   Comment,
+  CommentReplySource,
   TimelineEntry,
   Reaction,
 } from "@multica/core/types";
@@ -428,6 +429,8 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
       suppressAgentIds?: string[],
       steerTaskIds?: string[],
       attachments?: Attachment[],
+      replySource?: CommentReplySource,
+      onlyAgentIds?: string[],
     ): Promise<string | false> => {
       if (!content.trim() || !userId) return false;
       try {
@@ -440,6 +443,8 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
           suppressAgentIds,
           steerTaskIds,
           authorId: userId,
+          replySource,
+          onlyAgentIds,
         });
         warnUnhandledTriggers(comment?.trigger_outcomes, comment?.content);
         return comment.id;
@@ -465,6 +470,8 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
           attachments: pending.attachments,
           suppressAgentIds: pending.suppressAgentIds,
           steerTaskIds: pending.steerTaskIds,
+          replySource: pending.replySource,
+          onlyAgentIds: pending.onlyAgentIds,
           clientId,
           idempotencyKey: pending.idempotencyKey,
           authorId: userId,
@@ -502,10 +509,27 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
           cur = byId.get(cur.parent_id);
         }
         const draftKey = `reply:${issueId}:${rootId}` as const;
+        // An existing draft in the thread is never
+        // overwritten or cleared; the failed reply stays pending until the
+        // author sends or clears that draft. Otherwise the reply comes back
+        // with its routing — thread_input goes back to the thread, any other
+        // reply stays aimed at the comment it was sent to — and its resend
+        // recipient limit.
+        if (draftStore.drafts[draftKey]) {
+          toast.error(t(($) => $.reply.edit_blocked_by_draft));
+          replyComposerFocusFor(draftKey)?.();
+          return;
+        }
         draftStore.setDraft(draftKey, pending.content);
         if (pending.attachments.length > 0) {
           draftStore.setAttachments(draftKey, pending.attachments);
         }
+        // The thread card names the author when it renders the aim.
+        draftStore.restoreReplyRouting(
+          draftKey,
+          pending.replySource === "thread_input" ? null : { commentId: pending.parentId, actorName: "" },
+          pending.onlyAgentIds,
+        );
         replyComposerFocusFor(draftKey)?.();
       } else {
         const draftKey = `new:${issueId}` as const;
@@ -517,7 +541,7 @@ export function useIssueTimeline(issueId: string, userId?: string, focusCommentI
       }
       usePendingCommentsStore.getState().remove(issueId, clientId);
     },
-    [issueId],
+    [issueId, t],
   );
 
   const discardPendingComment = useCallback(

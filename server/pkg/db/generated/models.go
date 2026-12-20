@@ -817,6 +817,8 @@ type Comment struct {
 	PinnedByType            pgtype.Text        `json:"pinned_by_type"`
 	PinnedByID              pgtype.UUID        `json:"pinned_by_id"`
 	IsRunFallback           bool               `json:"is_run_fallback"`
+	ReplySource             pgtype.Text        `json:"reply_source"`
+	OnlyAgentIds            []pgtype.UUID      `json:"only_agent_ids"`
 	ActorSource             pgtype.Text        `json:"actor_source"`
 	ActorSourceLabel        pgtype.Text        `json:"actor_source_label"`
 	Question                []byte             `json:"question"`

@@ -34,6 +34,8 @@ func (r CreateCommentRow) Comment() Comment {
 		QuestionAnswer:          r.QuestionAnswer,
 		QuestionAnsweredAt:      r.QuestionAnsweredAt,
 		QuestionAnswerCommentID: r.QuestionAnswerCommentID,
+		ReplySource:             r.ReplySource,
+		OnlyAgentIds:            r.OnlyAgentIds,
 	}
 }
 
@@ -70,5 +72,7 @@ func (r UpdateCommentRow) Comment() Comment {
 		QuestionAnswer:          r.QuestionAnswer,
 		QuestionAnsweredAt:      r.QuestionAnsweredAt,
 		QuestionAnswerCommentID: r.QuestionAnswerCommentID,
+		ReplySource:             r.ReplySource,
+		OnlyAgentIds:            r.OnlyAgentIds,
 	}
 }

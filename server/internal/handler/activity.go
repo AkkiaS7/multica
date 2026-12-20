@@ -66,6 +66,8 @@ type TimelineEntry struct {
 	SourceTaskID   *string              `json:"source_task_id,omitempty"`
 	// Set only on a tombstone: a comment deleted while it still had replies.
 	DeletedAt *string `json:"deleted_at,omitempty"`
+	// See CommentResponse.ReplySource.
+	ReplySource *string `json:"reply_source,omitempty"`
 	// Supplements lists every running turn this comment steered; the single
 	// supplement_* fields mirror the first receipt for older clients.
 	Supplements             []CommentSupplementResponse `json:"supplements,omitempty"`
@@ -363,6 +365,7 @@ func (h *Handler) commentsToEntries(r *http.Request, comments []db.Comment) []Ti
 			PinnedByID:     uuidToPtr(c.PinnedByID),
 			SourceTaskID:   uuidToPtr(c.SourceTaskID),
 			DeletedAt:      timestampToPtr(c.DeletedAt),
+			ReplySource:    textToPtr(c.ReplySource),
 		}
 		if receipts := supplements[cid]; len(receipts) > 0 {
 			out[i].Supplements = receipts

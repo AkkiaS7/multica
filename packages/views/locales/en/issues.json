@@ -40,6 +40,7 @@
     "steer_not_received": "{{name}} didn't get it · {{reason}}",
     "steer_resend": "Send as a new run",
     "steer_resend_failed": "Couldn't send it as a new run.",
+    "steer_resend_not_started": "Sent, but {{name}} wasn't started: this reply no longer reaches them.",
     "steer_step": "Message added by {{name}}",
     "steer_step_read": "Read",
     "show_earlier_one": "Show {{count}} earlier step",
@@ -966,6 +967,10 @@
   },
   "reply": {
     "recipients_changed": "Reply target changed. Review the recipients before sending again.",
+    "aimed_at": "Replying to {{name}}",
+    "clear_aim": "Reply to the thread instead",
+    "aim_deleted": "The comment you were replying to was deleted. Reply to the thread instead to send.",
+    "edit_blocked_by_draft": "A failed reply can't be restored while the thread has a draft. Send or clear the draft first.",
     "placeholder": "Leave a reply...",
     "annotations": {
       "send_all": "Send all",

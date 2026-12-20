@@ -108,17 +108,31 @@ function SteerReceipt({ issueId, entry, receipt }: {
   const resendToAgent = async () => {
     const content = entry.content ?? "";
     const parentId = entry.parent_id ?? undefined;
+    // Recompute with the reply's stored source, so a
+    // thread-input reply resends to the assignee it reached, not the root author.
+    const replySource = entry.reply_source ?? undefined;
     const agentId = receipt.agent_id || task?.agent_id;
     setResending(true);
     try {
       const preview = await queryClient.fetchQuery({
-        queryKey: [...issueKeys.commentTriggerPreview(issueId), parentId ?? "", "", `resend:${entry.id}`],
-        queryFn: () => api.previewCommentTriggers(issueId, content, parentId),
+        queryKey: [...issueKeys.commentTriggerPreview(issueId), parentId ?? "", "", `resend:${entry.id}`, replySource ?? ""],
+        queryFn: () => api.previewCommentTriggers(issueId, content, parentId, undefined, replySource),
         staleTime: 0,
       });
       if (!agentId || !preview.agents.some((agent) => agent.id === agentId)) throw new Error("recipient unavailable");
       const others = preview.agents.filter((agent) => agent.id !== agentId).map((agent) => agent.id);
-      await resend.mutateAsync({ content, parentId, suppressAgentIds: others.length > 0 ? others : undefined });
+      // only_agent_ids keeps the server from starting anyone the preview did
+      // not name, such as an assignee changed since the preview.
+      const comment = await resend.mutateAsync({ content, parentId, suppressAgentIds: others.length > 0 ? others : undefined, replySource, onlyAgentIds: [agentId] });
+      // The server reports per named agent whether it was started; a 201 alone
+      // does not mean the agent got the message (for example after a
+      // reassignment between the preview and the send).
+      const started = comment?.trigger_outcomes?.some((o) =>
+        o.target_type === "agent" && o.target_id === agentId && o.status !== "blocked");
+      if (!started) {
+        toast.error(t(($) => $.inline_run.steer_resend_not_started, { name }));
+        return;
+      }
       setResent(true);
     } catch {
       toast.error(t(($) => $.inline_run.steer_resend_failed));

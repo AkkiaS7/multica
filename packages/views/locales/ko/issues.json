@@ -39,6 +39,7 @@
     "steer_not_received": "{{name}}이(가) 받지 못함 · {{reason}}",
     "steer_resend": "새 실행으로 보내기",
     "steer_resend_failed": "새 실행으로 보내지 못했습니다.",
+    "steer_resend_not_started": "보냈지만 {{name}}이(가) 시작되지 않았습니다. 이 답글은 더 이상 전달되지 않습니다.",
     "steer_step": "{{name}} 님이 메시지 추가함",
     "steer_step_read": "읽음",
     "show_earlier_other": "이전 {{count}}단계 보기",
@@ -938,6 +939,10 @@
   },
   "reply": {
     "recipients_changed": "답글 대상이 변경되었습니다. 받는 사람을 확인한 뒤 다시 보내 주세요.",
+    "aimed_at": "{{name}}님에게 답글",
+    "clear_aim": "스레드에 답글 달기",
+    "aim_deleted": "답글 대상 댓글이 삭제되었습니다. 보내려면 스레드에 답글 달기로 전환하세요.",
+    "edit_blocked_by_draft": "스레드에 초안이 있어 실패한 답글을 복원할 수 없습니다. 먼저 초안을 보내거나 지워 주세요.",
     "placeholder": "답글 남기기...",
     "annotations": {
       "send_all": "모두 보내기",

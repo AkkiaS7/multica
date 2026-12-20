@@ -754,6 +754,30 @@ describe("comment composers", () => {
     expect(screen.getByRole("button", { name: "Send" })).toBeInTheDocument();
   });
 
+  // A restored resend is limited to B. Quoting C's
+  // comment aims the reply at C, but the draft keeps the limit, so the
+  // preview — and any run it offers to stop — must stay within it.
+  it("keeps a resend limit in the preview of a first pending annotation", async () => {
+    apiListTasksByIssue.mockResolvedValue([]);
+    apiPreviewCommentTriggers.mockImplementation(async (_issue: string, _content: string, _parent?: string, _editing?: string, _source?: string, only?: string[]) => ({
+      agents: only?.includes("agent-b")
+        ? [{ id: "agent-b", name: "Bravo", source: "issue_assignee", reason: "" }]
+        : [{ id: "agent-c", name: "Charlie", source: "thread_parent", reason: "" }],
+    }));
+    const pending = { id: "a", sourceCommentId: "comment-c", sourceActorName: "Charlie", quote: "Selected text",
+      note: "Please revise", start: 0, prefix: "", suffix: "" };
+    renderWithProviders(
+      <ReplyInput issueId="issue-1" parentId="root-1" avatarType="member" avatarId="user-1"
+        onSubmit={vi.fn()} draftKey="reply:issue-1:root-1"
+        routing={{ parentId: "root-1", replySource: "thread_input", onlyAgentIds: ["agent-b"], aimed: false }}
+        annotationComposer={{ pending, render: () => null }} />,
+    );
+
+    await screen.findByRole("button", { name: /Bravo trigger/ }, { timeout: 5000 });
+    expect(screen.queryByRole("button", { name: /Charlie trigger/ })).not.toBeInTheDocument();
+    expect(apiPreviewCommentTriggers).toHaveBeenLastCalledWith("issue-1", expect.any(String), "comment-c", undefined, undefined, ["agent-b"]);
+  });
+
   it("keeps main comment submission wired after removing expand", async () => {
     const { container, onSubmit } = renderCommentInput();
 

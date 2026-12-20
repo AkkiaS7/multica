@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { Attachment, Comment, TimelineEntry } from "../../types";
+import type { Attachment, Comment, CommentReplySource, TimelineEntry } from "../../types";
 import { createSafeId } from "../../utils";
 import { sortTimelineEntriesAsc } from "../timeline-sort";
 
@@ -16,6 +16,10 @@ export interface PendingComment {
   attachments: Attachment[];
   suppressAgentIds?: string[];
   steerTaskIds?: string[];
+  /** A retry keeps how the reply was composed. */
+  replySource?: CommentReplySource;
+  /** A retried resend stays limited to these agents. */
+  onlyAgentIds?: string[];
   createdAt: string;
   status: PendingCommentStatus;
   errorMessage?: string;
@@ -44,6 +48,10 @@ export interface EnqueuePendingCommentInput {
   attachments?: Attachment[];
   suppressAgentIds?: string[];
   steerTaskIds?: string[];
+  /** A retry keeps how the reply was composed. */
+  replySource?: CommentReplySource;
+  /** A retried resend stays limited to these agents. */
+  onlyAgentIds?: string[];
   createdAt?: string;
   /** Optional pre-generated Idempotency-Key; otherwise created here. */
   idempotencyKey?: string;
@@ -117,6 +125,8 @@ export const usePendingCommentsStore = create<PendingCommentsStore>((set, get) =
       attachments: input.attachments ?? [],
       suppressAgentIds: input.suppressAgentIds,
       steerTaskIds: input.steerTaskIds,
+      replySource: input.replySource,
+      onlyAgentIds: input.onlyAgentIds,
       createdAt: input.createdAt ?? new Date().toISOString(),
       status: "pending",
       idempotencyKey: input.idempotencyKey ?? createSafeId(),

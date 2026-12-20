@@ -546,8 +546,8 @@ WITH touched_issue AS (
     WHERE issue.id = sqlc.arg(issue_id) AND issue.workspace_id = sqlc.arg(workspace_id)
     RETURNING issue.id, issue.workspace_id, issue.revision, issue.updated_at, issue.last_activity_at
 ), inserted_comment AS (
-    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, source_task_id, quick_action_id, via_plugin_id, actor_source, actor_source_label, suppressed_agent_ids, is_run_fallback, question, question_answer, id)
-    SELECT ti.id, ti.workspace_id, sqlc.arg(author_type), sqlc.arg(author_id), sqlc.arg(content), sqlc.arg(type), sqlc.narg(parent_id), sqlc.narg(source_task_id), sqlc.narg(quick_action_id), sqlc.narg(via_plugin_id), sqlc.narg(actor_source), sqlc.narg(actor_source_label), sqlc.narg(suppressed_agent_ids)::uuid[], COALESCE(sqlc.narg(is_run_fallback)::boolean, false), sqlc.narg(question)::jsonb, sqlc.narg(question_answer)::jsonb, COALESCE(sqlc.narg('id')::uuid, gen_random_uuid())
+    INSERT INTO comment (issue_id, workspace_id, author_type, author_id, content, type, parent_id, source_task_id, quick_action_id, via_plugin_id, actor_source, actor_source_label, suppressed_agent_ids, is_run_fallback, question, question_answer, id, reply_source, only_agent_ids)
+    SELECT ti.id, ti.workspace_id, sqlc.arg(author_type), sqlc.arg(author_id), sqlc.arg(content), sqlc.arg(type), sqlc.narg(parent_id), sqlc.narg(source_task_id), sqlc.narg(quick_action_id), sqlc.narg(via_plugin_id), sqlc.narg(actor_source), sqlc.narg(actor_source_label), sqlc.narg(suppressed_agent_ids)::uuid[], COALESCE(sqlc.narg(is_run_fallback)::boolean, false), sqlc.narg(question)::jsonb, sqlc.narg(question_answer)::jsonb, COALESCE(sqlc.narg('id')::uuid, gen_random_uuid()), sqlc.narg(reply_source)::text, sqlc.narg(only_agent_ids)::uuid[]
     FROM touched_issue ti
     RETURNING *
 )
@@ -639,7 +639,9 @@ WITH locked_issue AS MATERIALIZED (
               comment.pinned_by_type, comment.pinned_by_id, comment.source_task_id,
               comment.quick_action_id, comment.via_plugin_id, comment.actor_source, comment.actor_source_label, comment.revision,
               comment.deleted_at, comment.is_run_fallback, comment.question, comment.question_answer,
-              comment.question_answered_at, comment.question_answer_comment_id, target.did_change
+              comment.question_answered_at, comment.question_answer_comment_id, target.did_change,
+              -- An edit re-routes with the stored routing inputs.
+              comment.reply_source, comment.only_agent_ids
 ), withdrawn_inputs AS (
     DELETE FROM comment_delivery_obligation obligation
     USING updated_comment
@@ -668,7 +670,8 @@ SELECT updated_comment.id, updated_comment.issue_id, updated_comment.author_type
        updated_comment.question_answered_at, updated_comment.question_answer_comment_id,
        COALESCE((SELECT revision FROM touched_issue), 0)::bigint AS issue_revision,
        (SELECT updated_at FROM touched_issue)::timestamptz AS issue_updated_at,
-       (SELECT last_activity_at FROM touched_issue)::timestamptz AS issue_last_activity_at
+       (SELECT last_activity_at FROM touched_issue)::timestamptz AS issue_last_activity_at,
+       updated_comment.reply_source, updated_comment.only_agent_ids
 FROM updated_comment;
 
 -- name: MarkCommentQuestionAnswered :one

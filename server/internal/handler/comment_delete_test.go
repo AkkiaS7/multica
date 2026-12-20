@@ -294,15 +294,21 @@ func TestReplyUnderDeletedAgentCommentWakesNoOne(t *testing.T) {
 		t.Fatalf("deleteComment: %v", err)
 	}
 
-	body := map[string]any{"content": "please follow up", "parent_id": root}
-	requirePreviewAgents(t, previewCommentTriggersForTest(t, issueID, body))
-	postCommentForTriggerPreviewTest(t, issueID, body)
-	tasks, err := testHandler.Queries.ListTasksByIssue(ctx, parseUUID(issueID))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(tasks) != 0 {
-		t.Fatalf("reply under a deleted comment started %d runs, want none: %+v", len(tasks), tasks)
+	// The web thread box sends reply_source=thread_input.
+	for _, source := range []string{"", "thread_input"} {
+		body := map[string]any{"content": "please follow up", "parent_id": root}
+		if source != "" {
+			body["reply_source"] = source
+		}
+		requirePreviewAgents(t, previewCommentTriggersForTest(t, issueID, body))
+		postCommentForTriggerPreviewTest(t, issueID, body)
+		tasks, err := testHandler.Queries.ListTasksByIssue(ctx, parseUUID(issueID))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tasks) != 0 {
+			t.Fatalf("reply_source=%q: reply under a deleted comment started %d runs, want none: %+v", source, len(tasks), tasks)
+		}
 	}
 }
 

@@ -40,6 +40,7 @@
     "steer_not_received": "{{name}} no lo recibió · {{reason}}",
     "steer_resend": "Enviar como una ejecución nueva",
     "steer_resend_failed": "No se ha podido enviar como una ejecución nueva.",
+    "steer_resend_not_started": "Enviado, pero {{name}} no se inició: esta respuesta ya no le llega.",
     "steer_step": "Mensaje añadido por {{name}}",
     "steer_step_read": "Leído",
     "show_earlier_one": "Mostrar {{count}} paso anterior",
@@ -945,6 +946,10 @@
   },
   "reply": {
     "recipients_changed": "El destino de la respuesta ha cambiado. Revisa los destinatarios antes de volver a enviar.",
+    "aimed_at": "Respondiendo a {{name}}",
+    "clear_aim": "Responder al hilo",
+    "aim_deleted": "Se eliminó el comentario al que respondías. Responde al hilo para poder enviar.",
+    "edit_blocked_by_draft": "No se puede restaurar una respuesta fallida mientras el hilo tenga un borrador. Envía o borra el borrador primero.",
     "placeholder": "Deja una respuesta...",
     "annotations": {
       "send_all": "Enviar todo",
