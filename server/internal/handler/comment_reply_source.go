@@ -5,9 +5,12 @@ package handler
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/multica-ai/multica/server/internal/dispatch"
@@ -68,11 +71,27 @@ func (h *Handler) routeAgentThreadReplyToAssignee(ctx context.Context, issue db.
 	if !threadInput && !repliesToMember {
 		return nil, false
 	}
-	root, err := h.Queries.GetThreadRoot(ctx, db.GetThreadRootParams{
-		CommentID:   parent.ID,
-		WorkspaceID: issue.WorkspaceID,
-	})
-	if err != nil || !root.ID.Valid || root.AuthorType != "agent" || root.DeletedAt.Valid {
+	// A parent without its own parent is the root; skip the lookup.
+	root := *parent
+	if parent.ParentID.Valid {
+		var err error
+		root, err = h.Queries.GetThreadRoot(ctx, db.GetThreadRootParams{
+			CommentID:   parent.ID,
+			WorkspaceID: issue.WorkspaceID,
+		})
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false
+		}
+		if err != nil {
+			// Fail closed: without the root it is unknown whether this rule
+			// applies, and falling through would wake the parent's agent
+			// author instead of the assignee. Starting nobody is the safe
+			// outcome; a durable replay sees the read error and retries.
+			slog.Warn("resolve thread root for reply routing failed", "issue_id", uuidToString(issue.ID), "parent_id", uuidToString(parent.ID), "error", err)
+			return nil, true
+		}
+	}
+	if !root.ID.Valid || root.AuthorType != "agent" || root.DeletedAt.Valid {
 		return nil, false
 	}
 	if !issue.AssigneeType.Valid || !issue.AssigneeID.Valid {

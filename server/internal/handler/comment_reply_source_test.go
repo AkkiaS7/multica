@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/multica-ai/multica/server/internal/testutil"
+	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // replySourceTaskAgents lists the agents that have any task on the issue,
@@ -401,4 +402,142 @@ func TestOnlyAgentIDsRejectedForAgentAuthors(t *testing.T) {
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want 400: %s", w.Code, w.Body.String())
 	}
+}
+
+// The non-member rejection of only_agent_ids applies to the trigger preview
+// exactly as it does to creation, so a preview never shows a limit the post
+// would refuse.
+func TestOnlyAgentIDsPreviewRejectedForAgentAuthors(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	fx := newAgentThreadIssue(t, "agent")
+	taskID := dbfx.Task(t, fx.rootBy, testutil.Cols{
+		"runtime_id": handlerTestRuntimeID(t), "issue_id": fx.issueID, "trigger_comment_id": fx.rootID,
+		"status": "running", "started_at": testutil.Raw("now()"),
+	})
+	body := map[string]any{"content": "done", "parent_id": fx.rootID}
+	preview := func(body map[string]any) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		r := withURLParam(agentRequest(http.MethodPost, "/api/issues/"+fx.issueID+"/comments/trigger-preview", body, fx.rootBy, taskID), "id", fx.issueID)
+		testHandler.PreviewCommentTriggers(w, r)
+		return w
+	}
+	if w := preview(body); w.Code != http.StatusOK {
+		t.Fatalf("plain agent preview: status = %d, want 200: %s", w.Code, w.Body.String())
+	}
+	body["only_agent_ids"] = []string{fx.agentID}
+	if w := preview(body); w.Code != http.StatusBadRequest {
+		t.Fatalf("agent preview with only_agent_ids: status = %d, want 400: %s", w.Code, w.Body.String())
+	}
+	// Members keep the limit in previews.
+	requirePreviewAgents(t, previewCommentTriggersForTest(t, fx.issueID, map[string]any{
+		"content": "please pick this up", "parent_id": fx.rootID, "reply_source": "thread_input", "only_agent_ids": []string{fx.agentID},
+	}), fx.agentID)
+}
+
+// replySourceObligation stores a deferred delivery of a member reply for one
+// agent, ready to drain, like an accepted reply whose recipient was busy.
+func replySourceObligation(t *testing.T, commentID, agentID string) {
+	t.Helper()
+	dbfx.Cleanup(t, `DELETE FROM comment_delivery_obligation WHERE comment_id=$1`, commentID)
+	if _, err := testHandler.Queries.UpsertCommentDeliveryObligation(t.Context(), commentDeliveryAdmissionForTest(t, db.UpsertCommentDeliveryObligationParams{
+		WorkspaceID: parseUUID(testWorkspaceID), CommentID: parseUUID(commentID), AgentID: parseUUID(agentID),
+	})); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A durable replay of a thread-input reply (optionally limited by a resend's
+// only_agent_ids) re-routes with the stored inputs: the pending delivery to the
+// issue owner is completed, and the root's agent author is never started.
+func TestCommentDeliveryObligationReplaysStoredReplyRouting(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	for _, tc := range []struct {
+		name string
+		only bool
+	}{{name: "thread input"}, {name: "resend limited to owner", only: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAgentThreadIssue(t, "agent")
+			dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id=$1`, fx.issueID)
+			cols := testutil.Cols{"parent_id": fx.rootID, "reply_source": "thread_input"}
+			if tc.only {
+				cols["only_agent_ids"] = testutil.Raw("ARRAY['" + fx.agentID + "']::uuid[]")
+			}
+			replyID := dbfx.Comment(t, fx.issueID, "approved, ship it", cols)
+			replySourceObligation(t, replyID, fx.agentID)
+
+			if err := testHandler.DrainCommentDeliveryObligations(t.Context(), 50); err != nil {
+				t.Fatal(err)
+			}
+			if !commentCoveredByAnyActiveTask(t, fx.issueID, fx.agentID, replyID) {
+				t.Fatal("pending delivery to the issue owner was dropped")
+			}
+			requireReplySourceTaskAgents(t, fx.issueID, fx.agentID)
+		})
+	}
+}
+
+// failThreadRootHandler fails only the thread-root lookup.
+func failThreadRootHandler() (*Handler, obligationRoutingFailureDB) {
+	storage := obligationRoutingFailureDB{dbExecutor: testPool, query: "GetThreadRoot"}
+	h := *testHandler
+	h.Queries = db.New(storage)
+	h.DB = storage
+	return &h, storage
+}
+
+// A thread-root read failure must not be mistaken for "this rule does not
+// apply": the reply would otherwise fall through to the parent's agent author.
+// Nothing is started instead, and a durable replay keeps the input to retry.
+// A parent that is itself the root needs no lookup at all.
+func TestAgentThreadReplyRootReadFailureFailsClosed(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	fx := newAgentThreadIssue(t, "agent")
+	dbfx.Cleanup(t, `DELETE FROM agent_task_queue WHERE issue_id=$1`, fx.issueID)
+	nested := dbfx.Comment(t, fx.issueID, "Follow-up from the notice author",
+		testutil.Cols{"author_type": "agent", "author_id": fx.rootBy, "parent_id": fx.rootID})
+	h, _ := failThreadRootHandler()
+
+	preview := func(body map[string]any) CommentTriggerPreviewResponse {
+		var resp CommentTriggerPreviewResponse
+		testutil.Call(t, h.PreviewCommentTriggers, withURLParam(newRequest(http.MethodPost, "/api/issues/"+fx.issueID+"/comments/trigger-preview", body), "id", fx.issueID)).Want(200).JSON(&resp)
+		return resp
+	}
+
+	t.Run("nested parent previews nobody", func(t *testing.T) {
+		body := map[string]any{"content": "approved", "parent_id": nested, "reply_source": "thread_input"}
+		requirePreviewAgents(t, previewCommentTriggersForTest(t, fx.issueID, body), fx.agentID)
+		requirePreviewAgents(t, preview(body))
+	})
+	t.Run("root parent skips the lookup", func(t *testing.T) {
+		requirePreviewAgents(t, preview(map[string]any{"content": "approved", "parent_id": fx.rootID, "reply_source": "thread_input"}), fx.agentID)
+	})
+	t.Run("send starts nobody", func(t *testing.T) {
+		var resp CommentResponse
+		testutil.Call(t, h.CreateComment, withURLParam(newRequest(http.MethodPost, "/api/issues/"+fx.issueID+"/comments",
+			map[string]any{"content": "approved", "parent_id": nested, "reply_source": "thread_input"}), "id", fx.issueID)).Want(201).JSON(&resp)
+		requireReplySourceTaskAgents(t, fx.issueID)
+	})
+	t.Run("durable replay retains input", func(t *testing.T) {
+		replyID := dbfx.Comment(t, fx.issueID, "approved again", testutil.Cols{"parent_id": nested, "reply_source": "thread_input"})
+		replySourceObligation(t, replyID, fx.agentID)
+		if err := h.DrainCommentDeliveryObligations(t.Context(), 50); err == nil {
+			t.Error("thread-root read error was hidden")
+		}
+		if n := dbfx.Count(t, `SELECT count(*) FROM comment_delivery_obligation WHERE comment_id=$1`, replyID); n != 1 {
+			t.Fatal("thread-root read error lost input")
+		}
+		requireReplySourceTaskAgents(t, fx.issueID)
+		// Once the read recovers, the input reaches the owner.
+		dbfx.Exec(t, `UPDATE comment_delivery_obligation SET next_attempt_at='-infinity' WHERE comment_id=$1`, replyID)
+		if err := testHandler.DrainCommentDeliveryObligations(t.Context(), 50); err != nil {
+			t.Fatal(err)
+		}
+		requireReplySourceTaskAgents(t, fx.issueID, fx.agentID)
+	})
 }

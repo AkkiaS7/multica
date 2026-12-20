@@ -149,7 +149,7 @@ func (h *Handler) drainCommentDeliveryObligation(ctx context.Context, obligation
 	actorID := uuidToString(obligation.ActorID)
 	opts := commentTriggerComputeOptions{
 		ExcludeTriggerCommentID: comment.ID, AuthoringTaskID: obligation.AuthoringTaskID, OriginatorUserID: uuidToString(obligation.OriginatorUserID),
-	}
+	}.withStoredRouting(comment)
 	// Route like the other replays of accepted input: an answer keeps its
 	// asker, and an agent hand-off accepted through the fallback route keeps
 	// that route.

@@ -1850,6 +1850,11 @@ func (h *Handler) PreviewCommentTriggers(w http.ResponseWriter, r *http.Request)
 	}
 
 	actorType, actorID := h.resolveActor(r, userID, uuidToString(issue.WorkspaceID))
+	// Same rule as CreateComment: only member comments carry only_agent_ids.
+	if editingComment == nil && len(opts.OnlyAgentIDs) > 0 && actorType != "member" {
+		writeError(w, http.StatusBadRequest, "only_agent_ids is only accepted on member comments")
+		return
+	}
 	opts.OriginatorUserID = h.invokeOriginatorFromRequest(r, actorType, actorID)
 	opts.FreshReply = true
 	if actorType == "agent" {
