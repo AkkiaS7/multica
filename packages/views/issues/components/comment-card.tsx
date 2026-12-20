@@ -58,7 +58,7 @@ import {
   standaloneAttachmentGroup,
 } from "@multica/core/attachments/image-sequence";
 import { useCommentBodyFoldStore, useCommentCollapseStore, useCommentComposerStore, useCommentDraftStore } from "@multica/core/issues/stores";
-import { replyDraftRouting, type ReplyDraftRouting } from "@multica/core/issues/reply-draft-routing";
+import { isReplyDraftTargetMissing, replyDraftRouting, type ReplyDraftRouting } from "@multica/core/issues/reply-draft-routing";
 import { isImeComposing } from "@multica/core/utils";
 import { useT } from "../../i18n";
 import { commentWriteErrorMessage } from "../comment-write-error";
@@ -1415,23 +1415,19 @@ function CommentCardImpl({
   const replyTarget = useCommentDraftStore((s) => s.drafts[`reply:${issueId}:${entry.id}`]?.replyTarget);
   const replyAim = useCommentDraftStore((s) => s.drafts[`reply:${issueId}:${entry.id}`]?.replyAim);
   const replyOnlyAgentIds = useCommentDraftStore((s) => s.drafts[`reply:${issueId}:${entry.id}`]?.replyOnlyAgentIds);
-  // A deleted target's tombstone is as gone as a removed row.
-  const isReplyTargetMissing = (id: string, thread: { entry: TimelineEntry; replies: TimelineEntry[] } = { entry, replies }) =>
-    id !== thread.entry.id && !thread.replies.some((r) => r.id === id && !isDeletedComment(r));
   // Where the thread box sends is read from the reply
   // draft only (replyDraftRouting), both to render and to send. A comment's
   // Reply action aims the draft at that comment so the reply wakes its author;
   // with no aim or quote it is a thread_input reply, which in an agent-started
-  // thread wakes the issue's assignee. An aim at a deleted comment — the root
-  // included, whose tombstone no longer speaks for its author — blocks sending
-  // until the author returns to the thread; a plain thread reply still posts
-  // under a deleted root.
+  // thread wakes the issue's assignee. An aim or a quote at a deleted comment —
+  // the root included, whose tombstone no longer speaks for its author —
+  // blocks sending until the author returns to the thread; a plain thread
+  // reply still posts under a deleted root.
   const aimed = replyAim;
   const setReplyAim = useCommentDraftStore((s) => s.setReplyAim);
-  const routingMissing = (routing: ReplyDraftRouting, thread = { entry, replies }) => !!routing.chosenId
-    && (routing.aimed && routing.chosenId === thread.entry.id
-      ? isDeletedComment(thread.entry)
-      : isReplyTargetMissing(routing.chosenId, thread));
+  // Quote and Reply-action targets are checked alike (isReplyDraftTargetMissing).
+  const routingMissing = (routing: ReplyDraftRouting, thread = { entry, replies }) =>
+    isReplyDraftTargetMissing(routing, thread);
   // The send re-checks its target after stopping runs, which awaits the
   // server: judge deletion by the thread as this card last rendered it, and
   // once the card is gone treat the target as unconfirmed (cancel, keep the

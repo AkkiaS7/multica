@@ -15,6 +15,8 @@ import { renderWithI18n } from "../../test/i18n";
 import { CommentInput } from "./comment-input";
 import { ReplyInput } from "./reply-input";
 import { replyComposerFocusFor } from "./composer-focus";
+import { toast } from "sonner";
+import { isReplyDraftTargetMissing, replyDraftRouting } from "@multica/core/issues/reply-draft-routing";
 
 /** Shape of ContentEditor's `quickActionMenu` prop, as the composers pass it. */
 type QuickActionMenuProp = {
@@ -909,6 +911,48 @@ describe("comment composers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Stop and send" }));
     await waitFor(() => expect(onSubmit).toHaveBeenCalled(), { timeout: 5000 });
     expect(apiCancelTask).not.toHaveBeenCalled();
+  }, 15_000);
+
+  // A quote and a Reply-action aim at the same root are both explicit
+  // targets: deleting the root while "Stop and send" waits on the server must
+  // cancel either send and keep the draft (CommentCard's resolveRouting).
+  it.each([
+    ["Reply-action aim", { replyAim: { commentId: "comment-1", actorName: "Lambda" } }],
+    ["quote", { replyTarget: { commentId: "comment-1" } }],
+  ])("cancels a stop-and-send whose %s target was deleted meanwhile, keeping the draft", async (_kind, draft) => {
+    const turn = {
+      id: "turn-1", agent_id: "agent-1", issue_id: "issue-1", status: "running", priority: 0,
+      created_at: "2026-09-23T00:00:00Z", dispatched_at: null, started_at: "2026-09-23T00:00:01Z",
+      completed_at: null, result: null, error: null,
+      supplement_capability: "task-supplement-v1", can_supplement: true,
+    };
+    apiListTasksByIssue.mockResolvedValue([turn]);
+    apiPreviewCommentTriggers.mockResolvedValue({ agents: [{ id: "agent-1", name: "Lambda", source: "thread_parent", reason: "" }] });
+    const thread: { entry: { id: string; deleted_at: string | null }; replies: { id: string }[] } = {
+      entry: { id: "comment-1", deleted_at: null }, replies: [],
+    };
+    apiCancelTask.mockImplementation(async () => {
+      thread.entry = { ...thread.entry, deleted_at: "2026-09-23T00:00:02Z" };
+      return { ...turn, status: "cancelled" };
+    });
+    const resolveRouting = () => {
+      const routing = replyDraftRouting(draft, "comment-1");
+      return { ...routing, missing: isReplyDraftTargetMissing(routing, thread) };
+    };
+    const toastError = vi.spyOn(toast, "error").mockImplementation(() => "");
+    const onSubmit = vi.fn().mockResolvedValue("reply-new");
+    renderWithProviders(<ReplyInput issueId="issue-1" parentId="comment-1" avatarType="member" avatarId="user-1"
+      draftKey="reply:issue-1:comment-1" onSubmit={onSubmit} steerByDefault={() => true} resolveRouting={resolveRouting} />);
+    activateComposer("reply-composer-shell");
+    fireEvent.change(screen.getByTestId("editor"), { target: { value: "start over" } });
+    await chooseRecipientAction("Lambda trigger: Add to current run", /Stop and start over/);
+    fireEvent.click(await screen.findByRole("button", { name: "Stop and send" }, { timeout: 5000 }));
+    await waitFor(() => expect(apiCancelTask).toHaveBeenCalledWith("issue-1", "turn-1"), { timeout: 5000 });
+    await waitFor(() => expect(toastError).toHaveBeenCalledWith(
+      "Reply target changed. Review the recipients before sending again."));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(useCommentDraftStore.getState().getDraft("reply:issue-1:comment-1")).toBe("start over");
+    toastError.mockRestore();
   }, 15_000);
 
   it("keeps reply submission wired after removing expand", async () => {
