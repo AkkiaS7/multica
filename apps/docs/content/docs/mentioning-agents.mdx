@@ -43,6 +43,8 @@ A plain comment (containing no @ at all) is routed by discussion context:
 2. Replying inside a discussion an agent already participates in keeps that discussion's agent.
 3. A top-level comment that matches neither case goes to the issue's agent assignee; when the assignee is a squad, the leader handles it. A plain reply directly to a member does not fall back to the assignee; @-mention an agent or squad explicitly when you want one to join.
 
+A discussion started by an agent, such as a notice from another issue or an automation, works differently. A reply typed into the discussion's reply box without choosing a comment goes to the issue's assignee (the leader when the assignee is a squad), and so does a reply to a member's comment in that discussion. When the issue has no assignee, a reply typed into the box goes to the agent that started the discussion; when the assignee can't run, for example a member assignee, no agent starts. To answer one agent's comment there, choose **Reply** in its **Comment actions** menu: the box shows **Replying to** that author, and **Reply to the thread instead** cancels the choice. You can also quote part of that comment to reply to it.
+
 When a comment explicitly @-mentions other targets (including members), the assignee fallback no longer applies.
 
 Replies stay with the target agent even while its runtime is offline or busy. Multica does not automatically start the issue assignee after a timeout. To involve another agent, explicitly @-mention it.

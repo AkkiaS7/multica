@@ -57,7 +57,7 @@ import type {
   BatchIssueLabelOps,
   BatchIssuePropertyOps,
 } from "../types";
-import type { AgentQuestionAnswerItem, Comment, TimelineEntry, IssueSubscriber, Reaction } from "../types";
+import type { AgentQuestionAnswerItem, Comment, CommentReplySource, TimelineEntry, IssueSubscriber, Reaction } from "../types";
 import { sortTimelineEntriesAsc } from "./timeline-sort";
 import { commentToTimelineEntry } from "./comment-thread";
 import { applyCommentDeletion, removeCommentSubtree } from "./comment-deletion";
@@ -1043,6 +1043,10 @@ export interface CreateCommentVariables {
   suppressAgentIds?: string[];
   /** Running turns this comment goes into instead of a follow-up run. */
   steerTaskIds?: string[];
+  /** How a reply was composed: typed into the thread's own reply box. */
+  replySource?: CommentReplySource;
+  /** Start no agent outside this list (a resend to the one agent that missed it). */
+  onlyAgentIds?: string[];
   /** Existing pending comment id when retrying a failed optimistic send. */
   clientId?: string;
   /**
@@ -1081,17 +1085,34 @@ export function useCreateComment(issueId: string) {
       suppressAgentIds,
       steerTaskIds,
       idempotencyKey,
+      replySource,
+      onlyAgentIds,
     }: CreateCommentVariables) =>
-      api.createComment(
-        issueId,
-        content,
-        type,
-        parentId,
-        attachmentIds,
-        suppressAgentIds,
-        steerTaskIds,
-        idempotencyKey,
-      ),
+      // Routing inputs are passed only when set, so plain comments keep the
+      // same call.
+      replySource || onlyAgentIds?.length
+        ? api.createComment(
+            issueId,
+            content,
+            type,
+            parentId,
+            attachmentIds,
+            suppressAgentIds,
+            steerTaskIds,
+            idempotencyKey,
+            replySource,
+            ...(onlyAgentIds?.length ? [onlyAgentIds] : []),
+          )
+        : api.createComment(
+            issueId,
+            content,
+            type,
+            parentId,
+            attachmentIds,
+            suppressAgentIds,
+            steerTaskIds,
+            idempotencyKey,
+          ),
     onMutate: (vars) => {
       // Pin a stable Idempotency-Key on the vars object before mutationFn runs
       // so retries of the same composed message reuse it (GH #12953). Mutating
@@ -1124,6 +1145,8 @@ export function useCreateComment(issueId: string) {
         attachments: vars.attachments,
         suppressAgentIds: vars.suppressAgentIds,
         steerTaskIds: vars.steerTaskIds,
+        replySource: vars.replySource,
+        onlyAgentIds: vars.onlyAgentIds,
         createdAt: nextPendingCommentTimestamp(timeline),
         idempotencyKey: vars.idempotencyKey,
       });
@@ -1155,6 +1178,7 @@ export function useCreateComment(issueId: string) {
         created_at: comment.created_at,
         updated_at: comment.updated_at,
         supplements: comment.supplements,
+        reply_source: comment.reply_source,
       };
       const steered = !!comment.supplements?.length;
       // Dedupe by id: the `comment:created` WS event may have already added

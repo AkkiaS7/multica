@@ -40,6 +40,7 @@
     "steer_not_received": "{{name}} não recebeu · {{reason}}",
     "steer_resend": "Enviar como nova execução",
     "steer_resend_failed": "Não foi possível enviar como nova execução.",
+    "steer_resend_not_started": "Enviado, mas {{name}} não foi iniciado: esta resposta não chega mais a ele.",
     "steer_step": "Mensagem adicionada por {{name}}",
     "steer_step_read": "Lida",
     "show_earlier_one": "Mostrar {{count}} etapa anterior",
@@ -966,6 +967,10 @@
   },
   "reply": {
     "recipients_changed": "O destino da resposta mudou. Revise os destinatários antes de enviar novamente.",
+    "aimed_at": "Respondendo a {{name}}",
+    "clear_aim": "Responder ao tópico",
+    "aim_deleted": "O comentário que você estava respondendo foi excluído. Responda ao tópico para enviar.",
+    "edit_blocked_by_draft": "Não é possível restaurar uma resposta com falha enquanto o tópico tiver um rascunho. Envie ou limpe o rascunho primeiro.",
     "placeholder": "Deixe uma resposta...",
     "annotations": {
       "send_all": "Enviar tudo",

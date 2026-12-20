@@ -39,6 +39,7 @@
     "steer_not_received": "{{name}} 未收到 · {{reason}}",
     "steer_resend": "作为新一轮发送",
     "steer_resend_failed": "无法作为新一轮发送。",
+    "steer_resend_not_started": "已发送，但 {{name}} 没有被启动：这条回复已不再路由给它。",
     "steer_step": "{{name}} 追加了消息",
     "steer_step_read": "已读取",
     "show_earlier_other": "显示前面的 {{count}} 个步骤",
@@ -938,6 +939,10 @@
   },
   "reply": {
     "recipients_changed": "回复目标已变更。重新发送前请先确认接收方。",
+    "aimed_at": "回复 {{name}}",
+    "clear_aim": "改为回复整个讨论",
+    "aim_deleted": "要回复的评论已被删除。改为回复整个讨论后才能发送。",
+    "edit_blocked_by_draft": "该讨论已有草稿，无法恢复发送失败的回复。请先发送或清空草稿。",
     "placeholder": "回复...",
     "annotations": {
       "send_all": "全部发送",

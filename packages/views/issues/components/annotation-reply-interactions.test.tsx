@@ -110,7 +110,7 @@ describe("annotation draft submission through the real composer", () => {
     const input = await open(view.container, "[@Agent](mention://agent/11111111-1111-1111-1111-111111111111) Please revise", action);
     const pending = { ...saved("new", "Child text"), sourceCommentId: "child", sourceActorName: "Child", note: input.textContent! };
     const expected = composeAnnotatedReply("Overall draft", [first, second, { ...pending, note: "[@Agent](mention://agent/11111111-1111-1111-1111-111111111111) Please revise" }]);
-    await waitFor(() => expect(preview).toHaveBeenCalledWith("issue", expected, description ? undefined : "root", undefined));
+    await waitFor(() => expect(preview).toHaveBeenCalledWith("issue", expected, description ? undefined : "root", undefined, undefined));
     expect(popup(input).getByText("Will send with saved annotations (2) and draft text.")).toBeVisible();
     fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(expected, undefined, undefined, undefined));
@@ -156,7 +156,7 @@ describe("annotation draft submission through the real composer", () => {
     const onSubmit = vi.fn(async () => true);
     const view = renderWithI18n(<Fixture onSubmit={onSubmit} />);
     const input = await open(view.container, "First line");
-    await waitFor(() => expect(preview).toHaveBeenCalledWith("issue", "> Child text\n\nFirst line", "child", undefined));
+    await waitFor(() => expect(preview).toHaveBeenCalledWith("issue", "> Child text\n\nFirst line", "child", undefined, undefined));
     const before = (input as HTMLElement & { editor: Editor }).editor.getText();
     fireEvent.keyDown(input, { key: "Enter", isComposing: true });
     fireEvent.keyDown(input, { key: "Enter", keyCode: 229 });

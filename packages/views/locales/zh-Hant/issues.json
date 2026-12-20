@@ -39,6 +39,7 @@
     "steer_not_received": "{{name}} 未收到 · {{reason}}",
     "steer_resend": "作為新一輪傳送",
     "steer_resend_failed": "沒能作為新一輪傳送。",
+    "steer_resend_not_started": "已傳送，但 {{name}} 沒有被啟動：這則回覆已不再路由給它。",
     "steer_step": "{{name}} 新增了訊息",
     "steer_step_read": "已讀取",
     "show_earlier_other": "顯示前面的 {{count}} 個步驟",
@@ -938,6 +939,10 @@
   },
   "reply": {
     "recipients_changed": "回覆目標已變更。請重新確認收件者後再傳送。",
+    "aimed_at": "回覆 {{name}}",
+    "clear_aim": "改為回覆整個討論串",
+    "aim_deleted": "要回覆的留言已被刪除。改為回覆整個討論串後才能傳送。",
+    "edit_blocked_by_draft": "此討論串已有草稿，無法還原傳送失敗的回覆。請先傳送或清除草稿。",
     "placeholder": "回覆...",
     "annotations": {
       "send_all": "全部傳送",

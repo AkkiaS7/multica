@@ -77,8 +77,11 @@ type CommentResponse struct {
 	// external client name at write time (e.g. "Claude Code", "Codex").
 	ActorSource      *string              `json:"actor_source,omitempty"`
 	ActorSourceLabel *string              `json:"actor_source_label,omitempty"`
-	Reactions        []ReactionResponse   `json:"reactions"`
-	Attachments   []AttachmentResponse `json:"attachments"`
+	// ReplySource is set only on a reply typed into a thread's own reply box,
+	// so a resend can recompute the same recipients.
+	ReplySource *string              `json:"reply_source,omitempty"`
+	Reactions   []ReactionResponse   `json:"reactions"`
+	Attachments []AttachmentResponse `json:"attachments"`
 	// Orientation stats — populated only on the roots_only path and omitted in
 	// every other mode, so the default response shape stays byte-identical for
 	// existing callers. ReplyCount is the number of descendants in the thread;
@@ -170,6 +173,7 @@ func commentToResponse(c db.Comment, reactions []ReactionResponse, attachments [
 		QuestionAnswerCommentID: uuidToPtr(c.QuestionAnswerCommentID),
 		ActorSource:      textToPtr(c.ActorSource),
 		ActorSourceLabel: textToPtr(c.ActorSourceLabel),
+		ReplySource:      textToPtr(c.ReplySource),
 		Reactions:        reactions,
 		Attachments:    attachments,
 	}
@@ -1607,12 +1611,22 @@ type CreateCommentRequest struct {
 	// Question makes the comment an agent question card (MUL-7067). Only an
 	// agent posting from its task token may set it.
 	Question *agentquestion.Payload `json:"question,omitempty"`
+	// ReplySource is "thread_input" for a reply typed into the thread's own
+	// reply box; see commentReplySourceThreadInput.
+	ReplySource *string `json:"reply_source"`
+	// OnlyAgentIDs, when set, limits the agents this comment may start. It is
+	// stored on the comment; members only.
+	OnlyAgentIDs []string `json:"only_agent_ids"`
 }
 
 type CommentTriggerPreviewRequest struct {
 	Content          string  `json:"content"`
 	ParentID         *string `json:"parent_id"`
 	EditingCommentID *string `json:"editing_comment_id"`
+	// Same as the CreateCommentRequest fields; ignored for an edit preview,
+	// which uses the stored values.
+	ReplySource  *string  `json:"reply_source"`
+	OnlyAgentIDs []string `json:"only_agent_ids"`
 }
 
 type CommentTriggerPreviewResponse struct {
@@ -1672,6 +1686,11 @@ type commentTriggerComputeOptions struct {
 	// handoffPlan collects the squad handoffs this comment records once its
 	// routing is enqueued. Nil for previews, which must not record anything.
 	handoffPlan *squadHandoffPlan
+	// ReplySource and OnlyAgentIDs are the comment's stored (or, for a new
+	// comment's preview, requested) routing inputs; set them through
+	// withStoredRouting.
+	ReplySource  string
+	OnlyAgentIDs []pgtype.UUID
 	// QuestionAnswer marks the accepted answer to an agent question.
 	// FreshReply marks routing decided as the comment is written, edited or
 	// previewed, as opposed to replaying input a run already accepted. Only a
@@ -1778,6 +1797,8 @@ func (h *Handler) PreviewCommentTriggers(w http.ResponseWriter, r *http.Request)
 		}
 		editingComment = &comment
 		opts.ExcludeTriggerCommentID = editingID
+		// An edit keeps the routing it was posted with.
+		opts = opts.withStoredRouting(comment)
 	}
 
 	var parentID pgtype.UUID
@@ -1804,6 +1825,17 @@ func (h *Handler) PreviewCommentTriggers(w http.ResponseWriter, r *http.Request)
 		}
 		parentComment = &parent
 	}
+	if editingComment == nil {
+		replySource, ok := parseCommentReplySource(w, req.ReplySource, parentComment != nil)
+		if !ok {
+			return
+		}
+		onlyAgentIDs, ok := parseUUIDSliceOrBadRequest(w, req.OnlyAgentIDs, "only_agent_ids")
+		if !ok {
+			return
+		}
+		opts = opts.withStoredRouting(db.Comment{ReplySource: replySource, OnlyAgentIds: onlyAgentIDs})
+	}
 
 	// Normalize with the SAME entry point CreateComment/UpdateComment apply
 	// before persisting (sanitizeNullBytes), so the preview computes triggers on
@@ -1818,6 +1850,11 @@ func (h *Handler) PreviewCommentTriggers(w http.ResponseWriter, r *http.Request)
 	}
 
 	actorType, actorID := h.resolveActor(r, userID, uuidToString(issue.WorkspaceID))
+	// Same rule as CreateComment: only member comments carry only_agent_ids.
+	if editingComment == nil && len(opts.OnlyAgentIDs) > 0 && actorType != "member" {
+		writeError(w, http.StatusBadRequest, "only_agent_ids is only accepted on member comments")
+		return
+	}
 	opts.OriginatorUserID = h.invokeOriginatorFromRequest(r, actorType, actorID)
 	opts.FreshReply = true
 	if actorType == "agent" {
@@ -1943,12 +1980,20 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		}
 		parentComment = &parent
 	}
+	replySource, ok := parseCommentReplySource(w, req.ReplySource, parentComment != nil)
+	if !ok {
+		return
+	}
 
 	attachmentIDs, ok := parseUUIDSliceOrBadRequest(w, req.AttachmentIDs, "attachment_ids")
 	if !ok {
 		return
 	}
 	suppressAgentIDs, ok := parseUUIDSliceOrBadRequest(w, req.SuppressAgentIDs, "suppress_agent_ids")
+	if !ok {
+		return
+	}
+	onlyAgentIDs, ok := parseUUIDSliceOrBadRequest(w, req.OnlyAgentIDs, "only_agent_ids")
 	if !ok {
 		return
 	}
@@ -1963,6 +2008,12 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.refuseGuestMention(w, r, uuidToString(issue.WorkspaceID), userID, authorType, req.Content) {
+		return
+	}
+	// Only member comments carry only_agent_ids, so
+	// the agent-only fallback routes never need the limit.
+	if len(onlyAgentIDs) > 0 && authorType != "member" {
+		writeError(w, http.StatusBadRequest, "only_agent_ids is only accepted on member comments")
 		return
 	}
 
@@ -2123,6 +2174,8 @@ func (h *Handler) CreateComment(w http.ResponseWriter, r *http.Request) {
 		// replay skips the agents it names.
 		SuppressedAgentIds: suppressAgentIDs,
 		Question:           questionJSON,
+		ReplySource:        replySource,
+		OnlyAgentIds:       onlyAgentIDs,
 	}
 	var created db.CreateCommentRow
 	var err error
@@ -2311,7 +2364,7 @@ func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, co
 		handoffPlan:             handoffPlan,
 		QuestionAnswer:          comment.QuestionAnswer != nil,
 		FreshReply:              true,
-	})
+	}.withStoredRouting(comment))
 	triggers = filterSuppressedCommentAgentTriggers(triggers, suppressAgentIDs)
 	h.noteBlockedRuntimeTargets(ctx, issue, targets)
 	triggers, steered := h.steerCommentAgentTriggers(ctx, issue, comment, actorType, actorID, originatorUserID, triggers, steer)
@@ -2320,6 +2373,7 @@ func (h *Handler) triggerTasksForComment(ctx context.Context, issue db.Issue, co
 		enqueued[agentID] = result
 	}
 	outcomes := commentTriggerOutcomes(targets, enqueued)
+	outcomes = appendOnlyAgentOutcomes(outcomes, comment, enqueued)
 	// An agent has nobody watching the blocked-mention response, so a hand-off
 	// whose every named target was refused — at resolution (a mistyped id, an
 	// archived agent) or at enqueue (no project access) — would otherwise wake
@@ -2974,6 +3028,10 @@ func (h *Handler) enqueueSingleCommentTrigger(ctx context.Context, issue db.Issu
 // — the implicit routing fallbacks (assignee, thread parent, conversation) were
 // never named by the user, so a no-route there is not a silent no-op.
 func (h *Handler) computeCommentAgentTriggers(ctx context.Context, issue db.Issue, content string, parentComment *db.Comment, actorType, actorID string, opts commentTriggerComputeOptions) ([]commentAgentTrigger, []commentMentionTarget) {
+	// A comment limited by only_agent_ids starts no other agent.
+	if len(opts.OnlyAgentIDs) > 0 {
+		return h.routeWithinOnlyAgents(ctx, issue, content, parentComment, actorType, actorID, opts)
+	}
 	// A persisted comment determines its thread; previews use the parent.
 	// A new top-level preview has no thread yet and cannot merge with a queue.
 	opts.ThreadCommentID = opts.ExcludeTriggerCommentID
@@ -3029,6 +3087,10 @@ func (h *Handler) computeCommentAgentTriggers(ctx context.Context, issue db.Issu
 
 	if discussesOpenQuestion(parentComment, opts) {
 		return nil, nil
+	}
+	// Plain replies in agent-started threads.
+	if triggers, handled := h.routeAgentThreadReplyToAssignee(ctx, issue, parentComment, actorID, opts); handled {
+		return triggers, nil
 	}
 	// A deleted parent no longer speaks for its agent author (#8296).
 	if parentComment != nil && parentComment.AuthorType == "agent" && !parentComment.DeletedAt.Valid {
@@ -4624,7 +4686,7 @@ func (h *Handler) retriggerCancelledTaskSurvivors(ctx context.Context, issue db.
 			OriginatorUserID:        originatorUserID,
 			IsRunFallback:           comment.IsRunFallback,
 			QuestionAnswer:          comment.QuestionAnswer != nil,
-		})
+		}.withStoredRouting(comment))
 		targets := targetsByComment[uuidToString(comment.ID)]
 		scoped := make([]commentAgentTrigger, 0, len(targets))
 		for _, trigger := range triggers {

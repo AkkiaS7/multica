@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
 
@@ -858,6 +859,8 @@ describe("useIssueTimeline", () => {
       issueId: "issue-1",
       authorId: "user-1",
       content: "Retry payload",
+      parentId: "root-1",
+      replySource: "thread_input",
       createdAt: "2026-05-06T06:06:00Z",
     });
     act(() => {
@@ -872,6 +875,8 @@ describe("useIssueTimeline", () => {
         clientId: failedForRetry.clientId,
         idempotencyKey: failedForRetry.idempotencyKey,
         authorId: "user-1",
+        // A retry keeps how the reply was composed.
+        replySource: "thread_input",
       }),
     );
 
@@ -929,5 +934,48 @@ describe("useIssueTimeline", () => {
     expect(useCommentDraftStore.getState().getDraft("reply:issue-1:root-1")).toBe("Failed reply text");
     expect(focusReplySpy).toHaveBeenCalledTimes(1);
     expect(usePendingCommentsStore.getState().getById("issue-1", failedReply.clientId)).toBeUndefined();
+    // An aimed reply comes back aimed at its comment.
+    expect(useCommentDraftStore.getState().drafts["reply:issue-1:root-1"]?.replyAim?.commentId).toBe("reply-1");
+
+    // An existing draft in the thread is never overwritten or cleared: the
+    // edit is refused and the failed reply stays pending.
+    act(() => {
+      const store = useCommentDraftStore.getState();
+      store.clearDraft("reply:issue-1:root-1");
+      store.setDraft("reply:issue-1:root-1", "Newer draft");
+      store.addAnnotation("reply:issue-1:root-1", {
+        id: "old-quote", sourceCommentId: "reply-1", sourceActorName: "Ada", quote: "First reply",
+        start: 0, prefix: "", suffix: "", note: "older note",
+      });
+    });
+    const draftBefore = useCommentDraftStore.getState().drafts["reply:issue-1:root-1"];
+    const failedThreadReply = usePendingCommentsStore.getState().enqueue({
+      issueId: "issue-1",
+      authorId: "user-1",
+      content: "For the owner",
+      parentId: "root-1",
+      replySource: "thread_input",
+      onlyAgentIds: ["agent-lambda"],
+      createdAt: "2026-05-06T06:08:00Z",
+    });
+    act(() => {
+      usePendingCommentsStore.getState().markFailed("issue-1", failedThreadReply.clientId, "Offline");
+      result.current.editPendingComment(failedThreadReply.clientId);
+    });
+    expect(useCommentDraftStore.getState().drafts["reply:issue-1:root-1"]).toBe(draftBefore);
+    expect(usePendingCommentsStore.getState().getById("issue-1", failedThreadReply.clientId)).toBeDefined();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+
+    // With the thread free, a thread_input reply comes back unaimed and keeps
+    // its resend recipient limit.
+    act(() => {
+      useCommentDraftStore.getState().clearDraft("reply:issue-1:root-1");
+      result.current.editPendingComment(failedThreadReply.clientId);
+    });
+    const restored = useCommentDraftStore.getState().drafts["reply:issue-1:root-1"];
+    expect(restored?.content).toBe("For the owner");
+    expect(restored?.replyAim).toBeUndefined();
+    expect(restored?.replyTarget).toBeUndefined();
+    expect(restored?.replyOnlyAgentIds).toEqual(["agent-lambda"]);
   });
 });

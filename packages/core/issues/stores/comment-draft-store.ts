@@ -53,7 +53,16 @@ interface CommentDraft {
   /** Unconfirmed selection-annotation note kept across virtualization unmount / tab switches. */
   pendingAnnotation?: PendingAnnotationDraft;
   replyTarget?: { commentId: string; actorName: string };
+  /** The comment a Reply action aimed a thread reply at. */
+  replyAim?: ReplyAim;
+  /** A restored resend may start only these agents. */
+  replyOnlyAgentIds?: string[];
   updatedAt: number;
+}
+
+export interface ReplyAim {
+  commentId: string;
+  actorName: string;
 }
 
 interface CommentDraftStore {
@@ -88,6 +97,10 @@ interface CommentDraftStore {
   getPendingAnnotation: (key: CommentDraftKey) => PendingAnnotationDraft | undefined;
   setPendingAnnotation: (key: CommentDraftKey, draft: PendingAnnotationDraft) => void;
   clearPendingAnnotation: (key: CommentDraftKey) => void;
+  /** Aim a reply draft at one comment, or back at its thread (null). */
+  setReplyAim: (key: CommentDraftKey, aim: ReplyAim | null) => void;
+  /** Put a failed reply's aim and resend limit back on its draft. */
+  restoreReplyRouting: (key: CommentDraftKey, aim: ReplyAim | null, onlyAgentIds: string[] | undefined) => void;
   clearDraft: (key: CommentDraftKey) => void;
 }
 
@@ -125,8 +138,16 @@ function isMeaningful(
   uploads: DraftUpload[],
   annotations: ReplyAnnotation[] = EMPTY_REPLY_ANNOTATIONS,
   pendingAnnotation?: PendingAnnotationDraft,
+  replyAim?: ReplyAim,
+  replyOnlyAgentIds?: string[],
 ): boolean {
-  return content.trim().length > 0 || uploads.length > 0 || annotations.length > 0 || !!pendingAnnotation;
+  return content.trim().length > 0 || uploads.length > 0 || annotations.length > 0 || !!pendingAnnotation || !!replyAim || !!replyOnlyAgentIds?.length;
+}
+
+function normalizeReplyAim(key: string, value: unknown): ReplyAim | undefined {
+  if (!key.startsWith("reply:") || !value || typeof value !== "object") return undefined;
+  const { commentId, actorName } = value as { commentId?: unknown; actorName?: unknown };
+  return typeof commentId === "string" && typeof actorName === "string" ? { commentId, actorName } : undefined;
 }
 
 function normalizePendingAnnotation(value: unknown): PendingAnnotationDraft | undefined {
@@ -167,10 +188,14 @@ function writeDraft(
   annotations = drafts[key]?.annotations ?? EMPTY_REPLY_ANNOTATIONS,
   replyTarget = key.startsWith("reply:") && annotations.length ? drafts[key]?.replyTarget : undefined,
   pendingArg?: PendingAnnotationDraft | null,
+  routingArg?: { aim?: ReplyAim; onlyAgentIds?: string[] },
 ): Record<string, CommentDraft> {
   const pendingAnnotation =
     pendingArg === undefined ? drafts[key]?.pendingAnnotation : (pendingArg ?? undefined);
-  if (!isMeaningful(content, uploads, annotations, pendingAnnotation)) {
+  // Any routing write replaces both: re-aiming by hand drops a resend limit.
+  const replyAim = routingArg ? routingArg.aim : drafts[key]?.replyAim;
+  const replyOnlyAgentIds = routingArg ? routingArg.onlyAgentIds : drafts[key]?.replyOnlyAgentIds;
+  if (!isMeaningful(content, uploads, annotations, pendingAnnotation, replyAim, replyOnlyAgentIds)) {
     if (!(key in drafts)) return drafts;
     const next = { ...drafts };
     delete next[key];
@@ -185,6 +210,8 @@ function writeDraft(
     existing &&
     existing.content === content &&
     existing.replyTarget === replyTarget &&
+    existing.replyAim === replyAim &&
+    existing.replyOnlyAgentIds === replyOnlyAgentIds &&
     (existing.annotations ?? EMPTY_REPLY_ANNOTATIONS) === annotations &&
     existing.attachments === uploads &&
     samePendingAnnotation(existing.pendingAnnotation, pendingAnnotation)
@@ -193,7 +220,7 @@ function writeDraft(
   }
   return {
     ...drafts,
-    [key]: { content, attachments: uploads, annotations, pendingAnnotation, replyTarget, updatedAt: Date.now() },
+    [key]: { content, attachments: uploads, annotations, pendingAnnotation, replyTarget, replyAim, replyOnlyAgentIds, updatedAt: Date.now() },
   };
 }
 
@@ -211,11 +238,14 @@ function pruneStaleDrafts(drafts: Record<string, CommentDraft>): Record<string, 
     const uploads = normalizeStoredUploads(v.attachments);
     const annotations = normalizeReplyAnnotations(v.annotations);
     const pendingAnnotation = normalizePendingAnnotation(v.pendingAnnotation);
-    if (v.updatedAt >= cutoff && isMeaningful(v.content, uploads, annotations, pendingAnnotation)) {
+    const replyAim = normalizeReplyAim(k, v.replyAim);
+    const replyOnlyAgentIds = k.startsWith("reply:") && Array.isArray(v.replyOnlyAgentIds) && v.replyOnlyAgentIds.every((id) => typeof id === "string") && v.replyOnlyAgentIds.length
+      ? v.replyOnlyAgentIds : undefined;
+    if (v.updatedAt >= cutoff && isMeaningful(v.content, uploads, annotations, pendingAnnotation, replyAim, replyOnlyAgentIds)) {
       const first = annotations[0];
       const replyTarget = k.startsWith("reply:") && first ? (v.replyTarget && typeof v.replyTarget.commentId === "string" && typeof v.replyTarget.actorName === "string"
         ? v.replyTarget : { commentId: first.sourceCommentId, actorName: first.sourceActorName }) : undefined;
-      out[k] = { ...v, attachments: uploads, annotations, pendingAnnotation, replyTarget };
+      out[k] = { ...v, attachments: uploads, annotations, pendingAnnotation, replyTarget, replyAim, replyOnlyAgentIds };
     }
   }
   return out;
@@ -372,6 +402,40 @@ export const useCommentDraftStore = create<CommentDraftStore>()(
           ),
         };
       }),
+      setReplyAim: (key, aim) => {
+        if (!key.startsWith("reply:")) return;
+        set((s) => {
+          const current = s.drafts[key]?.replyAim;
+          if (current?.commentId === aim?.commentId && current?.actorName === aim?.actorName && !s.drafts[key]?.replyOnlyAgentIds) return s;
+          return {
+            drafts: writeDraft(
+              s.drafts,
+              key,
+              s.drafts[key]?.content ?? "",
+              uploadsOf(s.drafts, key),
+              undefined,
+              undefined,
+              undefined,
+              { aim: aim ?? undefined },
+            ),
+          };
+        });
+      },
+      restoreReplyRouting: (key, aim, onlyAgentIds) => {
+        if (!key.startsWith("reply:")) return;
+        set((s) => ({
+          drafts: writeDraft(
+            s.drafts,
+            key,
+            s.drafts[key]?.content ?? "",
+            uploadsOf(s.drafts, key),
+            undefined,
+            undefined,
+            undefined,
+            { aim: aim ?? undefined, onlyAgentIds: onlyAgentIds?.length ? onlyAgentIds : undefined },
+          ),
+        }));
+      },
       clearDraft: (key) =>
         set((s) => {
           if (!(key in s.drafts)) return s;

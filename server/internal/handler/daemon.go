@@ -6108,7 +6108,7 @@ func (h *Handler) reconcileCommentsOnCompletion(ctx context.Context, task *db.Ag
 			OriginatorUserID:        originatorUserID,
 			IsRunFallback:           c.IsRunFallback,
 			QuestionAnswer:          c.QuestionAnswer != nil,
-		})
+		}.withStoredRouting(c))
 		// Agent replies discovered only by timestamp must not start a new
 		// conversation. Replay explicit mentions, or a worker reply that the
 		// creation path already accepted and recorded in this run's input plan.

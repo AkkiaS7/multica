@@ -10,11 +10,14 @@ import { ContentEditor, type ContentEditorRef, useFileDropZone, FileDropOverlay,
 import { SubmitButton } from "@multica/ui/components/common/submit-button";
 import { Button } from "@multica/ui/components/ui/button";
 import { ActorAvatar } from "../../common/actor-avatar";
-import { contentReferencesAttachment, type AgentTask, type Attachment } from "@multica/core/types";
+import { contentReferencesAttachment, type AgentTask, type Attachment, type CommentReplySource } from "@multica/core/types";
+import { CornerUpLeft, X } from "@multica/ui/icons";
+import { PanelDisclosure } from "../../layout/panel-nav";
 import { useShortcut } from "@multica/core/shortcuts";
 import { ShortcutKeycaps } from "../../common/shortcut-keycaps";
 import { useCommentDraftFlush } from "../hooks/use-comment-draft-flush";
 import { useCommentDraftStore, type CommentDraftKey } from "@multica/core/issues/stores";
+import { sameReplyDraftRouting, type ReplyDraftRouting } from "@multica/core/issues/reply-draft-routing";
 import { usePendingCommentsStore } from "@multica/core/issues/stores/pending-comments-store";
 import { registerReplyComposerFocus } from "./composer-focus";
 import { cn } from "@multica/ui/lib/utils";
@@ -65,6 +68,8 @@ interface ReplyInputProps {
     suppressAgentIds?: string[],
     steerTaskIds?: string[],
     attachments?: Attachment[],
+    /** The draft routing this send was checked against. */
+    routing?: ResolvedReplyRouting,
   ) => Promise<string | boolean>;
   /** Called after the server accepts the reply and the composer is cleared. */
   onAccepted?: (commentId: string) => void;
@@ -83,7 +88,20 @@ interface ReplyInputProps {
   /** Whether a running turn takes this reply by default: true for the turn
    *  that belongs to this thread. Other recipients' turns can still be chosen. */
   steerByDefault?: (task: AgentTask) => boolean;
+  /** The reply draft's routing as rendered; previews its recipients. */
+  routing?: ReplyDraftRouting;
+  /**
+   * Reads the draft's routing from the store at call
+   * time. The submission reads it when it starts and again right before it
+   * sends; the send uses that second reading, and any change keeps the draft.
+   */
+  resolveRouting?: () => ResolvedReplyRouting;
+  /** The comment a Reply action aimed this box at, with a way back to the thread. */
+  aimedAt?: { name: string; missing?: boolean; onClear: () => void };
 }
+
+/** A draft routing plus whether its chosen comment is gone. */
+export type ResolvedReplyRouting = ReplyDraftRouting & { missing: boolean };
 
 const NEVER_STEER_BY_DEFAULT = () => false;
 
@@ -106,6 +124,9 @@ function ReplyInput({
   annotationComposer,
   targetMissing = false,
   steerByDefault = NEVER_STEER_BY_DEFAULT,
+  routing: draftRouting,
+  resolveRouting,
+  aimedAt,
 }: ReplyInputProps) {
   const { t } = useT("issues");
   const { t: tEditor } = useT("editor");
@@ -133,8 +154,20 @@ function ReplyInput({
   const canSend = !targetMissing && (annotations.length ? hasReplyIntent(content, annotations) : !isEmpty);
   // Saving the first pending annotation will fix the target before submission.
   const previewParentId = annotations.length === 0 ? annotationComposer?.pending.sourceCommentId ?? parentId : parentId;
+  // A pending annotation aims the reply at its comment, like a saved one.
+  const pendingAim = annotations.length === 0 && !!annotationComposer?.pending.sourceCommentId;
+  const previewReplySource: CommentReplySource | undefined = pendingAim ? undefined : draftRouting?.replySource;
+  // The resend limit outlives a first quoted selection (the draft keeps it
+  // when the annotation is saved), so the preview — and the runs it offers to
+  // stop — stays within it too.
+  const previewOnlyAgentIds = draftRouting?.onlyAgentIds;
   const previewContent = !targetMissing && (canSend || annotationComposer?.pending.note.trim()) ? composedContent : "";
-  const triggerPreview = useCommentTriggerPreview({ issueId, parentId: previewParentId, content: previewContent });
+  const triggerPreview = useCommentTriggerPreview({ issueId, parentId: previewParentId, content: previewContent, replySource: previewReplySource, onlyAgentIds: previewOnlyAgentIds });
+  // The aim caption keeps its last text while it collapses away.
+  const [aimCaption, setAimCaption] = useState(aimedAt ? { name: aimedAt.name, missing: !!aimedAt.missing } : null);
+  if (aimedAt && (aimCaption?.name !== aimedAt.name || aimCaption.missing !== !!aimedAt.missing)) {
+    setAimCaption({ name: aimedAt.name, missing: !!aimedAt.missing });
+  }
   // Uploads for this reply session (MUL-5181) — owned by the coordinator. With
   // a draftKey they persist in the draft store so scroll-out/close no longer
   // drops an in-flight upload; without one (no persistence context) they fall
@@ -148,7 +181,7 @@ function ReplyInput({
     agents: triggerPreview.agents,
     allowSteer: true,
     steerByDefault,
-    resetKey: `${issueId}:${previewParentId}`,
+    resetKey: `${issueId}:${previewParentId}:${previewReplySource ?? ""}:${(previewOnlyAgentIds ?? []).join(",")}`,
   });
   const stopRunsBeforeSend = useStopRunsBeforeSend(issueId);
   // A pending annotation note previews recipients while the reply itself is
@@ -226,7 +259,10 @@ function ReplyInput({
     afterAccepted: () => (editorScrubbedRef.current ? "blur" : "none"),
     onSubmit: async (content) => {
       editorScrubbedRef.current = false;
-      const currentParentId = (draftKey ? useCommentDraftStore.getState().drafts[draftKey]?.replyTarget?.commentId : undefined) ?? parentId;
+      // The routing this submission starts with.
+      const startRouting = resolveRouting?.();
+      const currentParentId = startRouting?.parentId
+        ?? (draftKey ? useCommentDraftStore.getState().drafts[draftKey]?.replyTarget?.commentId : undefined) ?? parentId;
       if (currentParentId !== previewParentId) {
         toast.error(t(($) => $.reply.recipients_changed));
         return false;
@@ -237,6 +273,15 @@ function ReplyInput({
       const previewMatches = triggerPreview.isCurrent && commentTriggerPreviewSignature(content) === commentTriggerPreviewSignature(composedContent);
       const restartTaskIds = previewMatches ? routing.restartTaskIds : [];
       if (!(await stopRunsBeforeSend(restartTaskIds))) return false;
+      // Stopping runs awaits the server, and the
+      // author can re-aim the box meanwhile (from this card or a remounted
+      // one). Read the draft once more: this reading is both checked and
+      // sent, so one submission keeps one target, source and recipient list.
+      const sendRouting = resolveRouting?.();
+      if (startRouting && sendRouting && (!sameReplyDraftRouting(startRouting, sendRouting) || sendRouting.missing)) {
+        toast.error(t(($) => $.reply.recipients_changed));
+        return false;
+      }
       if (draftKey) {
         // Flush pending debounce before snapshotting — see CommentInput.
         const pending = editorRef.current?.flushPendingUpdate?.();
@@ -261,13 +306,23 @@ function ReplyInput({
               suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
               steerTaskIds.length > 0 ? steerTaskIds : undefined,
               activeAttachments,
+              ...(sendRouting ? [sendRouting] : []),
             )
-          : onSubmit(
-              content,
-              activeIds.length > 0 ? activeIds : undefined,
-              suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
-              steerTaskIds.length > 0 ? steerTaskIds : undefined,
-            );
+          : sendRouting
+            ? onSubmit(
+                content,
+                activeIds.length > 0 ? activeIds : undefined,
+                suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
+                steerTaskIds.length > 0 ? steerTaskIds : undefined,
+                undefined,
+                sendRouting,
+              )
+            : onSubmit(
+                content,
+                activeIds.length > 0 ? activeIds : undefined,
+                suppressAgentIds.length > 0 ? suppressAgentIds : undefined,
+                steerTaskIds.length > 0 ? steerTaskIds : undefined,
+              );
       if (optimistic) {
         const pendingAfter = usePendingCommentsStore.getState().byIssue[issueId]?.at(-1)?.clientId;
         const enqueuedPending = pendingAfter !== undefined && pendingAfter !== pendingBefore;
@@ -364,6 +419,21 @@ function ReplyInput({
         className="relative flex min-w-0 flex-1 flex-col"
         onFocusCapture={voice.onFocusCapture}
       >
+        <PanelDisclosure open={!!aimedAt && annotations.length === 0}>
+          {aimCaption && (
+            <div role={aimCaption.missing ? "alert" : undefined}
+              className={cn("mb-1 flex min-w-0 items-center gap-1.5 text-caption", aimCaption.missing ? "text-destructive" : "text-muted-foreground")}>
+              <CornerUpLeft aria-hidden className="size-3.5 shrink-0" />
+              <span className="min-w-0 truncate">{aimCaption.missing
+                ? t(($) => $.reply.aim_deleted)
+                : t(($) => $.reply.aimed_at, { name: aimCaption.name })}</span>
+              <Button type="button" size="icon-xs" variant="ghost" className="shrink-0" disabled={submitting || !aimedAt}
+                aria-label={t(($) => $.reply.clear_aim)} title={t(($) => $.reply.clear_aim)} onClick={aimedAt?.onClear}>
+                <X className="size-3" />
+              </Button>
+            </div>
+          )}
+        </PanelDisclosure>
         {draftKey && annotations.length > 0 && <>
           {targetMissing && <p role="alert" className="mb-2 text-caption text-destructive">{t(($) => $.reply.annotations.target_deleted)}</p>}
           <ReplyAnnotations draftKey={draftKey} annotations={annotations}

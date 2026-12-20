@@ -84,6 +84,7 @@ describe("useCommentTriggerPreview", () => {
       "hello with more ordinary text",
       undefined,
       undefined,
+      undefined,
     );
   });
 
@@ -110,6 +111,7 @@ describe("useCommentTriggerPreview", () => {
       content,
       "parent-1",
       "comment-1",
+      undefined,
     );
 
     rerender({ editingCommentId: "comment-2" });
@@ -121,6 +123,7 @@ describe("useCommentTriggerPreview", () => {
       content,
       "parent-1",
       "comment-2",
+      undefined,
     );
   });
 
@@ -144,6 +147,7 @@ describe("useCommentTriggerPreview", () => {
       content,
       undefined,
       "comment-1",
+      undefined,
     );
   });
 
@@ -179,6 +183,53 @@ describe("useCommentTriggerPreview", () => {
       "plain reply",
       "kim-thread",
       undefined,
+      undefined,
+    );
+  });
+
+  // The reply source changes who a reply wakes, so it
+  // is sent with the preview and switching it never shows the other answer.
+  it("sends the reply source and does not show agents from another source", async () => {
+    previewCommentTriggers
+      .mockResolvedValueOnce({ agents: [waltAgent] })
+      .mockReturnValueOnce(new Promise(() => {}));
+
+    const { result, rerender } = renderHook(
+      ({ replySource }: { replySource?: "thread_input" }) =>
+        useCommentTriggerPreview({
+          issueId: "issue-1",
+          parentId: "agent-thread",
+          content: "plain reply",
+          replySource,
+        }),
+      {
+        wrapper: createWrapper(),
+        initialProps: { replySource: "thread_input" } as { replySource?: "thread_input" },
+      },
+    );
+
+    await advancePreviewDebounce();
+    await vi.waitFor(() => {
+      expect(result.current.agents).toEqual([waltAgent]);
+    });
+    expect(previewCommentTriggers).toHaveBeenLastCalledWith(
+      "issue-1",
+      "plain reply",
+      "agent-thread",
+      undefined,
+      "thread_input",
+    );
+
+    rerender({ replySource: undefined });
+    await act(async () => {});
+
+    expect(result.current.agents).toEqual([]);
+    expect(previewCommentTriggers).toHaveBeenLastCalledWith(
+      "issue-1",
+      "plain reply",
+      "agent-thread",
+      undefined,
+      undefined,
     );
   });
 
@@ -213,6 +264,7 @@ describe("useCommentTriggerPreview", () => {
       "issue-1",
       `[@Kim](mention://agent/${kimAgent.id})`,
       "same-thread",
+      undefined,
       undefined,
     );
   });
@@ -322,6 +374,7 @@ describe("useCommentTriggerPreview", () => {
     expect(previewCommentTriggers).toHaveBeenCalledWith(
       "issue-1",
       "[@All members](mention://all/all) heads up",
+      undefined,
       undefined,
       undefined,
     );

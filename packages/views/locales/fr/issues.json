@@ -40,6 +40,7 @@
     "steer_not_received": "{{name}} ne l'a pas reçu · {{reason}}",
     "steer_resend": "Envoyer comme nouvelle exécution",
     "steer_resend_failed": "Impossible de l'envoyer comme nouvelle exécution.",
+    "steer_resend_not_started": "Envoyé, mais {{name}} n'a pas été lancé : cette réponse ne lui parvient plus.",
     "steer_step": "Message ajouté par {{name}}",
     "steer_step_read": "Lu",
     "show_earlier_one": "Afficher {{count}} étape précédente",
@@ -966,6 +967,10 @@
   },
   "reply": {
     "recipients_changed": "La cible de la réponse a changé. Vérifiez les destinataires avant de réessayer.",
+    "aimed_at": "Réponse à {{name}}",
+    "clear_aim": "Répondre au fil",
+    "aim_deleted": "Le commentaire auquel vous répondiez a été supprimé. Répondez au fil pour envoyer.",
+    "edit_blocked_by_draft": "Impossible de restaurer une réponse en échec tant que le fil contient un brouillon. Envoyez ou effacez d'abord le brouillon.",
     "placeholder": "Laisser une réponse...",
     "annotations": {
       "send_all": "Tout envoyer",

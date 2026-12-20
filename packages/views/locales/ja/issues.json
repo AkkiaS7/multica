@@ -39,6 +39,7 @@
     "steer_not_received": "{{name}} は受け取れませんでした · {{reason}}",
     "steer_resend": "新しい実行として送信",
     "steer_resend_failed": "新しい実行として送信できませんでした。",
+    "steer_resend_not_started": "送信しましたが、{{name}} は起動されませんでした。この返信はもう届きません。",
     "steer_step": "{{name}} がメッセージを追加しました",
     "steer_step_read": "既読",
     "show_earlier_other": "前の {{count}} ステップを表示",
@@ -938,6 +939,10 @@
   },
   "reply": {
     "recipients_changed": "返信先が変更されました。送信先を確認してから、もう一度送信してください。",
+    "aimed_at": "{{name}} への返信",
+    "clear_aim": "スレッド全体に返信する",
+    "aim_deleted": "返信先のコメントは削除されました。送信するにはスレッド全体への返信に切り替えてください。",
+    "edit_blocked_by_draft": "スレッドに下書きがあるため、送信に失敗した返信を戻せません。先に下書きを送信するか削除してください。",
     "placeholder": "返信を残す...",
     "annotations": {
       "send_all": "すべて送信",

@@ -7,7 +7,7 @@ import { issueKeys } from "@multica/core/issues/queries";
 import { parseMentions } from "@multica/core/issues/comment-trigger-outcomes";
 import { useCurrentWorkspace } from "@multica/core/paths";
 import { useIsGuest } from "@multica/core/permissions";
-import type { CommentTriggerPreviewAgent, CommentTriggerOutcome } from "@multica/core/types";
+import type { CommentReplySource, CommentTriggerPreviewAgent, CommentTriggerOutcome } from "@multica/core/types";
 
 const COMMENT_TRIGGER_PREVIEW_DEBOUNCE_MS = 300;
 const NOTE_COMMAND_RE = /^\/note(?:$|\s)/i;
@@ -54,13 +54,15 @@ function queryKeyMatchesPreviewContext(
   issueId: string,
   parentId: string,
   editingCommentId: string,
+  replySource: string,
 ) {
   if (!queryKey) return false;
   const prefix = issueKeys.commentTriggerPreview(issueId);
   return (
     prefix.every((part, index) => queryKey[index] === part) &&
     queryKey[prefix.length] === parentId &&
-    queryKey[prefix.length + 1] === editingCommentId
+    queryKey[prefix.length + 1] === editingCommentId &&
+    queryKey[prefix.length + 3] === replySource
   );
 }
 
@@ -88,11 +90,17 @@ export function useCommentTriggerPreview({
   parentId,
   editingCommentId,
   content,
+  replySource,
+  onlyAgentIds,
 }: {
   issueId: string;
   parentId?: string;
   editingCommentId?: string;
   content: string;
+  /** Changes who a reply in an agent-started thread wakes. */
+  replySource?: CommentReplySource;
+  /** A restored resend starts only these agents. */
+  onlyAgentIds?: string[];
 }): UseCommentTriggerPreviewResult {
   const signature = useMemo(() => commentTriggerPreviewSignature(content), [content]);
   const hasAllMembersMention = useMemo(
@@ -106,14 +114,17 @@ export function useCommentTriggerPreview({
   const contentRef = useRef(content);
   const parentKey = parentId ?? "";
   const editingKey = editingCommentId ?? "";
+  const replySourceKey = `${replySource ?? ""}|${(onlyAgentIds ?? []).join(",")}`;
 
   useEffect(() => {
     contentRef.current = content;
   }, [content]);
 
   const previewQuery = useQuery({
-    queryKey: [...issueKeys.commentTriggerPreview(issueId), parentKey, editingKey, debouncedSignature],
-    queryFn: () => api.previewCommentTriggers(issueId, contentRef.current, parentId, editingCommentId),
+    queryKey: [...issueKeys.commentTriggerPreview(issueId), parentKey, editingKey, debouncedSignature, replySourceKey],
+    queryFn: () => onlyAgentIds?.length
+      ? api.previewCommentTriggers(issueId, contentRef.current, parentId, editingCommentId, replySource, onlyAgentIds)
+      : api.previewCommentTriggers(issueId, contentRef.current, parentId, editingCommentId, replySource),
     enabled: !guest && signature !== "empty" && debouncedSignature !== "empty",
     retry: false,
     // The answer depends on live queue state (pending-task dedup), not just
@@ -125,7 +136,7 @@ export function useCommentTriggerPreview({
     // re-fetching. Crossing issue/parent/edit context must not display stale
     // chips from another composer.
     placeholderData: (previousData, previousQuery) =>
-      queryKeyMatchesPreviewContext(previousQuery?.queryKey, issueId, parentKey, editingKey)
+      queryKeyMatchesPreviewContext(previousQuery?.queryKey, issueId, parentKey, editingKey, replySourceKey)
         ? keepPreviousData(previousData)
         : undefined,
   });

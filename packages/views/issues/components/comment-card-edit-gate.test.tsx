@@ -32,6 +32,13 @@ vi.mock("@multica/core/api", () => ({
       : undefined,
 }));
 
+// Lets a test hold "stop and start over" open while
+// the author re-aims the reply. Without a hold it behaves like no runs to stop.
+const stopRuns = vi.hoisted(() => ({ hold: null as null | Promise<boolean> }));
+vi.mock("./use-stop-runs-before-send", () => ({
+  useStopRunsBeforeSend: () => () => stopRuns.hold ?? Promise.resolve(true),
+}));
+
 vi.mock("../../navigation", () => ({
   useNavigation: () => ({
     push: vi.fn(),
@@ -176,7 +183,7 @@ const entry: TimelineEntry = {
 
 function renderCard(onEdit = vi.fn().mockResolvedValue(undefined), overrides: Partial<ComponentProps<typeof CommentCard>> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = renderWithI18n(
+  const card = (props: Partial<ComponentProps<typeof CommentCard>>) => (
     <QueryClientProvider client={qc}>
       <CommentCard
         issueId="issue-1"
@@ -187,11 +194,14 @@ function renderCard(onEdit = vi.fn().mockResolvedValue(undefined), overrides: Pa
         onEdit={onEdit}
         onDelete={vi.fn()}
         onToggleReaction={vi.fn()}
-        {...overrides}
+        {...props}
       />
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { ...view, onEdit };
+  const view = renderWithI18n(card(overrides));
+  // Same card instance, new props (e.g. a reply deleted while it is open).
+  const rerenderCard = (next: Partial<ComponentProps<typeof CommentCard>>) => view.rerender(card({ ...overrides, ...next }));
+  return { ...view, onEdit, rerenderCard };
 }
 
 /** Open the row's ⋯ menu and click Edit. The trigger is icon-only with no
@@ -451,5 +461,210 @@ describe("comment thread — selection reply", () => {
     expect(useCommentDraftStore.getState().getDraft(draftKey)).toBe("Keep this body");
     expect(useCommentDraftStore.getState().getAnnotations(draftKey)).toEqual([annotation, other]);
     expect(input).toHaveValue("Unconfirmed edit");
+  });
+});
+
+// A reply typed straight into the thread box is a
+// thread_input reply; the Reply action aims the box at one comment instead.
+describe("thread reply source", () => {
+  async function openReplyEditor(container: HTMLElement) {
+    fireEvent.click(within(container).getByTestId("reply-composer-shell"));
+    return within(container).findByTestId("editor");
+  }
+
+  async function chooseReplyFromMenu(menuIndex: number) {
+    const triggers = document.querySelectorAll('button[aria-haspopup="menu"]');
+    fireEvent.click(triggers[menuIndex]!);
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Reply" }));
+  }
+
+  const child: TimelineEntry = { ...entry, id: "agent-child", parent_id: entry.id, actor_type: "agent", actor_id: "agent-1", content: "Agent reply" };
+
+  it("sends thread_input for a reply typed into the thread box", async () => {
+    const onReply = vi.fn().mockResolvedValue("reply-1");
+    const { container } = renderCard(undefined, { replies: [child], onReply });
+    fireEvent.change(await openReplyEditor(container), { target: { value: "approved" } });
+    fireEvent.click(within(container).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onReply).toHaveBeenCalledTimes(1));
+    expect(onReply).toHaveBeenCalledWith(entry.id, "approved", undefined, undefined, undefined, undefined, "thread_input");
+  });
+
+  it.each([
+    { name: "root", menuIndex: 0, target: entry.id },
+    { name: "nested reply", menuIndex: 1, target: "agent-child" },
+  ])("aims the box at the comment whose Reply action was used ($name)", async ({ menuIndex, target }) => {
+    const onReply = vi.fn().mockResolvedValue("reply-1");
+    const { container } = renderCard(undefined, { replies: [child], onReply });
+    await chooseReplyFromMenu(menuIndex);
+    expect(await within(container).findByText("Replying to Ada")).toBeInTheDocument();
+    fireEvent.change(await within(container).findByTestId("editor"), { target: { value: "why?" } });
+    fireEvent.click(within(container).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onReply).toHaveBeenCalledTimes(1));
+    expect(onReply).toHaveBeenCalledWith(target, "why?", undefined, undefined, undefined);
+    // An accepted reply returns the box to the thread.
+    await waitFor(() => expect(within(container).queryByText("Replying to Ada")).not.toBeInTheDocument());
+  });
+
+  it("keeps the aim with the draft when the card unmounts and remounts", async () => {
+    const first = renderCard(undefined, { replies: [child] });
+    await chooseReplyFromMenu(1);
+    fireEvent.change(await within(first.container).findByTestId("editor"), { target: { value: "still for you" } });
+    first.unmount();
+
+    const onReply = vi.fn().mockResolvedValue("reply-1");
+    const { container } = renderCard(undefined, { replies: [child], onReply });
+    expect(await within(container).findByText("Replying to Ada")).toBeInTheDocument();
+    fireEvent.change(within(container).getByTestId("editor"), { target: { value: "still for you" } });
+    fireEvent.click(within(container).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onReply).toHaveBeenCalledTimes(1));
+    expect(onReply).toHaveBeenCalledWith("agent-child", "still for you", undefined, undefined, undefined);
+    await waitFor(() => expect(useCommentDraftStore.getState().drafts["reply:issue-1:comment-1"]).toBeUndefined());
+  });
+
+  it("blocks sending to a deleted aim until the author returns to the thread", async () => {
+    useCommentDraftStore.getState().setReplyAim("reply:issue-1:comment-1", { commentId: "agent-child", actorName: "Agent B" });
+    useCommentDraftStore.getState().setDraft("reply:issue-1:comment-1", "decision");
+    const onReply = vi.fn().mockResolvedValue("reply-1");
+    const deletedChild = { ...child, deleted_at: "2026-11-09T00:00:00Z", content: "" };
+    const { container } = renderCard(undefined, { replies: [deletedChild], onReply });
+    expect(await within(container).findByRole("alert")).toHaveTextContent("The comment you were replying to was deleted");
+    expect(within(container).getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.click(within(container).getByRole("button", { name: "Reply to the thread instead" }));
+    fireEvent.change(within(container).getByTestId("editor"), { target: { value: "decision" } });
+    await waitFor(() => expect(within(container).getByRole("button", { name: "Send" })).toBeEnabled());
+    fireEvent.click(within(container).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onReply).toHaveBeenCalledTimes(1));
+    expect(onReply).toHaveBeenCalledWith(entry.id, "decision", undefined, undefined, undefined, undefined, "thread_input");
+  });
+
+  it("blocks sending to an aimed root once the root is deleted", async () => {
+    useCommentDraftStore.getState().setReplyAim("reply:issue-1:comment-1", { commentId: entry.id, actorName: "Ada" });
+    useCommentDraftStore.getState().setDraft("reply:issue-1:comment-1", "decision");
+    const onReply = vi.fn().mockResolvedValue("reply-1");
+    const deletedRoot = { ...entry, deleted_at: "2026-11-09T00:00:00Z", content: "" } as TimelineEntry;
+    const { container } = renderCard(undefined, { entry: deletedRoot, replies: [child], onReply });
+    expect(await within(container).findByRole("alert")).toHaveTextContent("The comment you were replying to was deleted");
+    expect(within(container).getByRole("button", { name: "Send" })).toBeDisabled();
+    fireEvent.click(within(container).getByRole("button", { name: "Reply to the thread instead" }));
+    fireEvent.change(within(container).getByTestId("editor"), { target: { value: "decision" } });
+    await waitFor(() => expect(within(container).getByRole("button", { name: "Send" })).toBeEnabled());
+    fireEvent.click(within(container).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onReply).toHaveBeenCalledTimes(1));
+    expect(onReply).toHaveBeenCalledWith(entry.id, "decision", undefined, undefined, undefined, undefined, "thread_input");
+  });
+
+  it("keeps the draft when the aim changes while runs are being stopped", async () => {
+    let release!: (ok: boolean) => void;
+    stopRuns.hold = new Promise<boolean>((resolve) => { release = resolve; });
+    try {
+      const onReply = vi.fn().mockResolvedValue("reply-1");
+      const { container } = renderCard(undefined, { replies: [child], onReply });
+      await chooseReplyFromMenu(1);
+      fireEvent.change(await within(container).findByTestId("editor"), { target: { value: "for the agent" } });
+      fireEvent.click(within(container).getByRole("button", { name: "Send" }));
+      await chooseReplyFromMenu(0);
+      await waitFor(() => expect(useCommentDraftStore.getState().drafts["reply:issue-1:comment-1"]?.replyAim?.commentId).toBe(entry.id));
+      expect(onReply).not.toHaveBeenCalled();
+      await act(async () => { release(true); });
+      await act(async () => {});
+      expect(onReply.mock.calls).toEqual([]);
+      expect(useCommentDraftStore.getState().getDraft("reply:issue-1:comment-1")).toBe("for the agent");
+      expect(useCommentDraftStore.getState().drafts["reply:issue-1:comment-1"]?.replyAim?.commentId).toBe(entry.id);
+    } finally {
+      stopRuns.hold = null;
+    }
+  });
+
+  // The check reads the draft store, not the card
+  // that started the send, so a remount meanwhile cannot carry the old
+  // submission to the new target.
+  it("does not send to a new target after the card remounts during the stop", async () => {
+    let release!: (ok: boolean) => void;
+    stopRuns.hold = new Promise<boolean>((resolve) => { release = resolve; });
+    try {
+      const onReply = vi.fn().mockResolvedValue("reply-1");
+      const first = renderCard(undefined, { replies: [child], onReply });
+      await chooseReplyFromMenu(1);
+      fireEvent.change(await within(first.container).findByTestId("editor"), { target: { value: "for the agent" } });
+      fireEvent.click(within(first.container).getByRole("button", { name: "Send" }));
+      first.unmount();
+      act(() => { useCommentDraftStore.getState().setReplyAim("reply:issue-1:comment-1", null); });
+      const remountedReply = vi.fn().mockResolvedValue("reply-2");
+      renderCard(undefined, { replies: [child], onReply: remountedReply });
+      await act(async () => { release(true); });
+      await act(async () => {});
+      expect(onReply.mock.calls).toEqual([]);
+      expect(remountedReply.mock.calls).toEqual([]);
+      expect(useCommentDraftStore.getState().getDraft("reply:issue-1:comment-1")).toBe("for the agent");
+    } finally {
+      stopRuns.hold = null;
+    }
+  });
+
+  // The same target deleted while runs are being
+  // stopped. The draft does not change, so only the thread's latest state can
+  // tell: the send is cancelled and the draft kept, whether the card stays
+  // mounted or is replaced by a new one.
+  describe.each([
+    { target: "a reply", menuIndex: 1, deleted: (): Partial<ComponentProps<typeof CommentCard>> =>
+      ({ replies: [{ ...child, deleted_at: "2026-11-09T00:00:00Z", content: "" }] }) },
+    { target: "the aimed root", menuIndex: 0, deleted: (): Partial<ComponentProps<typeof CommentCard>> =>
+      ({ entry: { ...entry, deleted_at: "2026-11-09T00:00:00Z", content: "" } as TimelineEntry }) },
+  ])("when $target is deleted while runs are being stopped", ({ menuIndex, deleted }) => {
+    async function startHeldSend(onReply: ComponentProps<typeof CommentCard>["onReply"]) {
+      const view = renderCard(undefined, { replies: [child], onReply });
+      await chooseReplyFromMenu(menuIndex);
+      fireEvent.change(await within(view.container).findByTestId("editor"), { target: { value: "for the agent" } });
+      fireEvent.click(within(view.container).getByRole("button", { name: "Send" }));
+      return view;
+    }
+
+    it("cancels the send in the same card", async () => {
+      let release!: (ok: boolean) => void;
+      stopRuns.hold = new Promise<boolean>((resolve) => { release = resolve; });
+      try {
+        const onReply = vi.fn().mockResolvedValue("reply-1");
+        const view = await startHeldSend(onReply);
+        view.rerenderCard(deleted());
+        await act(async () => { release(true); });
+        await act(async () => {});
+        expect(onReply.mock.calls).toEqual([]);
+        expect(useCommentDraftStore.getState().getDraft("reply:issue-1:comment-1")).toBe("for the agent");
+      } finally {
+        stopRuns.hold = null;
+      }
+    });
+
+    it("cancels the send when a new card replaces the old one", async () => {
+      let release!: (ok: boolean) => void;
+      stopRuns.hold = new Promise<boolean>((resolve) => { release = resolve; });
+      try {
+        const onReply = vi.fn().mockResolvedValue("reply-1");
+        const first = await startHeldSend(onReply);
+        first.unmount();
+        const remountedReply = vi.fn().mockResolvedValue("reply-2");
+        const second = renderCard(undefined, { replies: [child], onReply: remountedReply, ...deleted() });
+        expect(await within(second.container).findByRole("alert")).toHaveTextContent("The comment you were replying to was deleted");
+        await act(async () => { release(true); });
+        await act(async () => {});
+        expect(onReply.mock.calls).toEqual([]);
+        expect(remountedReply.mock.calls).toEqual([]);
+        expect(useCommentDraftStore.getState().getDraft("reply:issue-1:comment-1")).toBe("for the agent");
+      } finally {
+        stopRuns.hold = null;
+      }
+    });
+  });
+
+  it("returns to a thread_input reply when the aim is cleared", async () => {
+    const onReply = vi.fn().mockResolvedValue("reply-1");
+    const { container } = renderCard(undefined, { replies: [child], onReply });
+    await chooseReplyFromMenu(1);
+    fireEvent.click(await within(container).findByRole("button", { name: "Reply to the thread instead" }));
+    await waitFor(() => expect(within(container).queryByText("Replying to Ada")).not.toBeInTheDocument());
+    fireEvent.change(await within(container).findByTestId("editor"), { target: { value: "for the owner" } });
+    fireEvent.click(within(container).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onReply).toHaveBeenCalledTimes(1));
+    expect(onReply).toHaveBeenCalledWith(entry.id, "for the owner", undefined, undefined, undefined, undefined, "thread_input");
   });
 });

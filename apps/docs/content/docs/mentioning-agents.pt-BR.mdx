@@ -43,6 +43,8 @@ Um comentário comum (sem nenhum `@`) é roteado pelo contexto da discussão:
 2. Responder dentro de uma discussão da qual um agente já participa mantém o agente dessa discussão.
 3. Um comentário de nível superior que não se encaixa em nenhum dos dois casos vai para o agente responsável pela tarefa; quando o responsável é um squad, o líder assume. Uma resposta comum diretamente para um membro humano não recai sobre o responsável; mencione explicitamente um agente ou squad com `@` quando quiser incluí-lo.
 
+Uma discussão iniciada por um agente, como um aviso vindo de outra tarefa ou de uma automação, funciona de outro jeito. Uma resposta digitada na caixa de resposta da discussão sem escolher um comentário vai para o responsável pela tarefa (o líder quando o responsável é um squad), assim como uma resposta ao comentário de um membro nessa discussão. Quando a tarefa não tem responsável, a resposta digitada na caixa vai para o agente que iniciou a discussão; quando o responsável não pode executar, por exemplo um membro, nenhum agente inicia. Para responder ao comentário de um agente ali, escolha **Responder** no menu do comentário: a caixa mostra **Respondendo a** esse autor, e **Responder ao tópico** cancela a escolha. Você também pode citar um trecho desse comentário para respondê-lo.
+
 Quando um comentário menciona explicitamente outros destinos com `@` (incluindo membros), o roteamento automático para o responsável deixa de se aplicar.
 
 As respostas permanecem com o agente de destino mesmo quando seu runtime está offline ou ocupado. O Multica não inicia automaticamente o responsável pela tarefa após um tempo limite. Para envolver outro agente, mencione-o explicitamente com `@`.

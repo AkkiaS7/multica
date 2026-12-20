@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { useCommentDraftStore } from "./comment-draft-store";
+import { replyDraftRouting, sameReplyDraftRouting } from "../reply-draft-routing";
 import { setCurrentWorkspace } from "../../platform/workspace-storage";
 import type { Attachment } from "../../types";
 
@@ -478,4 +479,44 @@ describe("reply annotations", () => {
     expect(useCommentDraftStore.getState().getPendingAnnotation(key)).toBeUndefined();
   });
 
+});
+
+describe("comment draft store — reply aim", () => {
+  beforeEach(() => {
+    useCommentDraftStore.setState({ drafts: {} });
+  });
+
+  it("keeps an aim on an empty reply draft and across text edits", () => {
+    const store = useCommentDraftStore.getState();
+    store.setReplyAim("reply:issue-1:root", { commentId: "child", actorName: "Agent B" });
+    expect(useCommentDraftStore.getState().drafts["reply:issue-1:root"]?.replyAim).toEqual({ commentId: "child", actorName: "Agent B" });
+    store.setDraft("reply:issue-1:root", "hello");
+    store.setDraft("reply:issue-1:root", "");
+    expect(useCommentDraftStore.getState().drafts["reply:issue-1:root"]?.replyAim?.commentId).toBe("child");
+    store.setReplyAim("reply:issue-1:root", null);
+    expect(useCommentDraftStore.getState().drafts["reply:issue-1:root"]).toBeUndefined();
+  });
+
+  it("derives one routing from the draft: target, source and resend limit", () => {
+    const key = "reply:issue-1:root" as const;
+    const store = useCommentDraftStore.getState();
+    const read = () => replyDraftRouting(useCommentDraftStore.getState().drafts[key], "root");
+    expect(read()).toEqual({ parentId: "root", replySource: "thread_input", onlyAgentIds: undefined, chosenId: undefined, aimed: false });
+    store.restoreReplyRouting(key, null, ["agent-1"]);
+    const restored = read();
+    expect(restored).toMatchObject({ parentId: "root", replySource: "thread_input", onlyAgentIds: ["agent-1"] });
+    // Re-aiming is a new choice of recipients: it drops the resend limit.
+    store.setReplyAim(key, { commentId: "child", actorName: "Agent B" });
+    const aimed = read();
+    expect(aimed).toMatchObject({ parentId: "child", replySource: undefined, onlyAgentIds: undefined, aimed: true });
+    expect(sameReplyDraftRouting(restored, aimed)).toBe(false);
+    expect(sameReplyDraftRouting(aimed, read())).toBe(true);
+    store.restoreReplyRouting(key, { commentId: "child", actorName: "" }, ["agent-1"]);
+    expect(sameReplyDraftRouting(aimed, read())).toBe(false);
+  });
+
+  it("ignores aims outside reply drafts", () => {
+    useCommentDraftStore.getState().setReplyAim("new:issue-1", { commentId: "child", actorName: "Agent B" });
+    expect(useCommentDraftStore.getState().drafts["new:issue-1"]).toBeUndefined();
+  });
 });
