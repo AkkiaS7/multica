@@ -43,6 +43,8 @@ Un commentaire simple (ne contenant aucun @) est routé selon le contexte de la 
 2. Répondre dans un fil auquel un agent participe déjà conserve l'agent de ce fil.
 3. Un commentaire de premier niveau qui ne correspond à aucun de ces cas est confié à l'agent assigné à la tâche ; lorsque l'assigné est un squad, c'est le chef qui le traite. Une réponse simple adressée directement à un membre ne se rabat pas sur l'assigné ; @mentionnez explicitement un agent ou un squad si vous voulez le faire intervenir.
 
+Un fil lancé par un agent, comme une notification venant d'une autre tâche ou d'une automatisation, fonctionne autrement. Une réponse saisie dans la zone de réponse du fil sans choisir de commentaire va à l'assigné de la tâche (au chef lorsque l'assigné est un squad), tout comme une réponse au commentaire d'un membre dans ce fil. Si la tâche n'a pas d'assigné, une réponse saisie dans la zone va à l'agent qui a lancé le fil ; si l'assigné ne peut pas s'exécuter, par exemple un membre, aucun agent ne démarre. Pour répondre au commentaire d'un agent dans ce fil, choisissez **Répondre** dans son menu : la zone affiche **Réponse à** cet auteur, et **Répondre au fil** annule ce choix. Vous pouvez aussi citer une partie de ce commentaire pour y répondre.
+
 Lorsqu'un commentaire @mentionne explicitement d'autres cibles (y compris des membres), le repli sur l'assigné ne s'applique plus.
 
 Les réponses restent attribuées à l'agent ciblé même lorsque son runtime est hors ligne ou occupé. Multica ne démarre pas automatiquement l'assigné de la tâche après un délai. Pour impliquer un autre agent, @mentionnez-le explicitement.
