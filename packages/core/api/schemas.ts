@@ -376,6 +376,8 @@ export const GitHubInstallationSchema = z.object({
   account_avatar_url: z.string().nullable(),
   created_at: z.string(),
   connected_by: z.string().optional(),
+  missing_permissions: z.array(z.string()).optional().catch(undefined),
+  permissions_url: z.string().optional().catch(undefined),
 }).loose();
 
 export const ListGitHubInstallationsResponseSchema = z.object({
@@ -1180,7 +1182,7 @@ export const ChatMessageSchema = z.object({
   failure_reason: z.string().nullable().optional(),
   elapsed_ms: z.number().nullable().optional(),
   message_kind: z
-    .enum(["message", "no_response", "onboarding_kickoff", "onboarding_opening", "wakeup"])
+    .enum(["message", "no_response", "onboarding_kickoff", "onboarding_opening", "wakeup", "project_notice", "project_kickoff", "project_checkin"])
     .catch("message")
     .optional(),
   // Optional additive data degrades independently: a malformed suggestion
@@ -1349,6 +1351,7 @@ const TimelineEntrySchema = z.object({
   reactions: z.array(ReactionSchema).optional(),
   attachments: z.array(AttachmentSchema).optional(),
   source_task_id: z.string().nullable().optional(),
+  handoff_foldable: z.boolean().optional(),
   actor_source: z.string().nullable().optional(),
   actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
@@ -1609,6 +1612,7 @@ export const CommentSchema = z.object({
   updated_at: z.string(),
   revision: z.number().int().positive().optional(),
   source_task_id: z.string().nullable().optional(),
+  handoff_foldable: z.boolean().optional(),
   actor_source: z.string().nullable().optional(),
   actor_source_label: z.string().nullable().optional(),
   supplements: CommentSupplementReceiptsSchema,
@@ -1998,6 +2002,17 @@ export const ProjectSchema = z.object({
   archived_at: z.string().nullable().default(null).catch(null),
   archived_by_type: z.enum(["member", "agent"]).nullable().default(null).catch(null),
   archived_by_id: z.string().nullable().default(null).catch(null),
+  lead_agent_id: z.string().nullable().optional().catch(null),
+  chat_session_id: z.string().nullable().optional().catch(null),
+  chat_session_owner_id: z.string().nullable().optional().catch(null),
+  description_revision: z.number().optional().catch(0),
+  checkin_enabled: z.boolean().optional().catch(false),
+  checkin_interval_seconds: z.number().optional().catch(14400),
+  checkin_paused_reason: z.string().nullable().optional().catch(null),
+  checkin_last_checked_at: z.string().nullable().optional().catch(null),
+  checkin_last_outcome: z.string().nullable().optional().catch(null),
+  checkin_last_note: z.string().nullable().optional().catch(null),
+  checkin_next_at: z.string().nullable().optional().catch(null),
 }).loose();
 
 export const ArchiveProjectResponseSchema = ProjectSchema.extend({
@@ -2015,6 +2030,17 @@ export const ListProjectsResponseSchema = z.object({
   projects: z.array(ProjectSchema).default([]),
   total: z.number().default(0),
 }).loose();
+
+export const ProjectCheckinStatusSchema = z.object({
+  status: z.enum(["idle", "running", "silent", "reported", "failed", "timeout", "offline", "cancelled", "unknown"]).catch("unknown"),
+  manual: z.boolean().catch(false),
+  failure_reason: z.string().optional().catch(undefined),
+  at: z.string().optional().catch(undefined),
+  message_id: z.string().optional().catch(undefined),
+  brief: z.string().optional().catch(undefined),
+  next_at: z.string().optional().catch(undefined),
+  overdue: z.boolean().catch(false),
+});
 
 export const ProjectProgressDetailSchema = z.object({
   progress: ProjectProgressSchema,
@@ -2549,6 +2575,36 @@ export const WorkspaceRuntimeRateLimitsResponseSchema = z.object({
     }),
 }).loose();
 
+const RestartInstanceSchema = z.object({
+  id: z.string().regex(/^[0-9a-f]{32}$/),
+  profile: z.string().regex(/^([a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})?$/),
+  pid: z.number().int().positive(),
+  active_tasks: z.number().int().nonnegative(),
+}).loose();
+
+export const RuntimeRestartSchema = z.object({
+  instance: RestartInstanceSchema.nullable().catch(null),
+  ambiguous: z.boolean().catch(true),
+  operation: z.object({
+    id: z.string().regex(/^[0-9a-f]{32}$/),
+    status: z.enum([
+      "queued", "restarting", "completed", "preflight_failed",
+      "unavailable", "cancelled", "expired", "unconfirmed",
+    ]).catch("unconfirmed"),
+    source: RestartInstanceSchema,
+    successor: RestartInstanceSchema.optional().catch(undefined),
+    registration: z.object({
+      registered: z.number().int().nonnegative(),
+      failed: z.array(z.string()).default([]),
+      fallback: z.array(z.string()).default([]),
+      incomplete: z.boolean().catch(true),
+    }).optional().catch(undefined),
+    updated_at: z.string().datetime({ offset: true }),
+  }).nullable(),
+}).loose();
+
+export type RuntimeRestart = z.infer<typeof RuntimeRestartSchema>;
+
 export const RuntimeUpdateSchema = z.object({
   id: z.string(),
   runtime_id: z.string().default(""),
@@ -2832,6 +2888,9 @@ const ChatLastMessageSchema = z.object({
     "onboarding_kickoff",
     "onboarding_opening",
     "wakeup",
+    "project_notice",
+    "project_kickoff",
+    "project_checkin",
   ]).optional().catch(undefined),
 }).loose();
 
@@ -2853,6 +2912,7 @@ export const ChatSessionSchema: z.ZodType<ChatSession> = z.object({
   unread_count: z.number().optional(),
   last_message: ChatLastMessageSchema.nullable().optional().catch(undefined),
   pinned: z.boolean().optional(),
+  is_project_main: z.boolean().optional().catch(undefined),
   channel_source: ChatChannelSourceSchema.optional().catch(undefined),
   is_current_channel_route: z.boolean().optional().catch(undefined),
   created_at: z.string().default(""),
@@ -2896,10 +2956,21 @@ export const ChatDraftRestoresResponseSchema = z.object({
 }).loose();
 
 const ChatQueuedTaskSchema = z.object({
+  queue_after_task_id: z.string().optional().catch(undefined),
   task_id: z.string(),
   status: z.string().default("queued"),
   created_at: z.string().default(""),
   message_id: z.string().optional(),
+  message_kind: z.enum([
+    "message",
+    "no_response",
+    "onboarding_kickoff",
+    "onboarding_opening",
+    "wakeup",
+    "project_notice",
+    "project_kickoff",
+    "project_checkin",
+  ]).optional().catch(undefined),
   content: z.string().optional(),
   wakeup_id: z.string().optional().catch(undefined),
 }).loose();
@@ -2936,6 +3007,25 @@ const ChatWakeupSchema: z.ZodType<ChatWakeup> = z.object({
   instruction: z.string().default(""),
   kind: z.enum(["condition", "at", "check"]),
   condition: z.record(z.string(), z.unknown()).nullish().catch(undefined),
+  progress: z
+    .object({
+      ready: z.number().default(0),
+      total: z.number().default(0),
+      items: z
+        .array(
+          z.object({
+            issue_id: z.string(),
+            identifier: z.string(),
+            title: z.string().default(""),
+            status: z.string().default(""),
+            satisfied: z.boolean().default(false),
+            blocked: z.boolean().optional(),
+          }),
+        )
+        .default([]),
+    })
+    .nullish()
+    .catch(undefined),
   interval_seconds: z.number().nullable().default(null),
   fire_at: z.string().nullable().default(null),
   next_eval_at: z.string().default(""),
@@ -2965,6 +3055,7 @@ export const ChatWakeupListSchema = z.array(z.unknown()).transform((rows) =>
 export const EMPTY_CHAT_WAKEUP_LIST: ChatWakeup[] = [];
 
 export const SendChatMessageResponseSchema: z.ZodType<SendChatMessageResponse> = z.object({
+  queue_after_task_id: z.string().optional().catch(undefined),
   steered: z.boolean().optional().catch(undefined),
   message_created_at: z.string().optional().catch(undefined),
   message_task_id: z.string().optional().catch(undefined),
@@ -3184,6 +3275,51 @@ export const SquadMemberStatusListResponseSchema = z.object({
 }).loose();
 
 export const EMPTY_SQUAD_MEMBER_STATUS_LIST = { members: [] };
+
+const SquadExportSummarySchema = z.object({
+  id: z.string().default(""),
+  name: z.string().default(""),
+  description: z.string().default(""),
+  handoff_mode: z.enum(["leader", "direct"]).catch("leader").default("leader"),
+}).loose();
+
+const SquadExportMemberSchema = z.object({
+  key: z.string(),
+  member_type: z.enum(["agent", "member"]).catch("agent"),
+  member_id: z.string(),
+  name: z.string().default(""),
+  role: z.string().default(""),
+  is_leader: z.boolean().default(false),
+  is_archived: z.boolean().default(false),
+  accessible: z.boolean().default(true),
+  skill_ids: z.array(z.string()).default([]),
+}).loose();
+
+const SquadExportSkillSchema = z.object({
+  id: z.string(),
+  name: z.string().default(""),
+  description: z.string().default(""),
+  origin_type: z.string().default("manual"),
+  source_url: z.string().default(""),
+  agent_ids: z.array(z.string()).default([]),
+}).loose();
+
+export const SquadExportPreviewSchema = z.object({
+  squad: SquadExportSummarySchema.default({
+    id: "",
+    name: "",
+    description: "",
+    handoff_mode: "leader",
+  }),
+  members: z.array(SquadExportMemberSchema).default([]),
+  skills: z.array(SquadExportSkillSchema).default([]),
+}).loose();
+
+export const EMPTY_SQUAD_EXPORT_PREVIEW: z.infer<typeof SquadExportPreviewSchema> = {
+  squad: { id: "", name: "", description: "", handoff_mode: "leader" },
+  members: [],
+  skills: [],
+};
 
 export const SquadBriefsResponseSchema = z.object({
   handoff_mode: z.enum(["leader", "direct"]).catch("leader").default("leader"),
@@ -5355,7 +5491,7 @@ export const IssueWakeupSchema = z.object({
   filter_agent_name: z.string().nullable().optional(), last_task_status: z.string().nullable().optional(),
   expires_at: z.string().nullish(), expiry_seconds: z.number().nullish(),
   on_timeout: z.enum(["wake", "end"]).nullish().catch(null), timed_out_at: z.string().nullish(),
-  created_by_agent: z.boolean().optional(), created_by_name: z.string().nullish(),
+  created_by_agent: z.boolean().optional(), created_at: z.string().nullish(), created_by_name: z.string().nullish(),
   source_agent_id: z.string().nullish(), source_agent_name: z.string().nullish(),
   // An unknown condition shape from a newer server reads as "no condition".
   condition: WakeupConditionSchema.nullish().catch(null),
@@ -5385,7 +5521,23 @@ export const IssueWakeupSummaryRowSchema = IssueWakeupSchema.pick({
   event_types: true, filter_task_id: true, filter_agent_name: true, interval_seconds: true,
   filter_actor_type: true, filter_actor_id: true, filter_actor_name: true,
   cron_expression: true, timezone: true, next_fire_at: true, expires_at: true, condition: true,
+  created_by_agent: true, created_at: true,
 }).extend({ active_count: z.number().int().positive(), event_count: z.number().int().nonnegative() });
+
+export const IssueWaitingSummaryRowSchema = IssueWakeupSchema.pick({
+  id: true, issue_id: true, agent_name: true, kind: true, mode: true,
+  event_types: true, filter_task_id: true, filter_agent_name: true, interval_seconds: true,
+  filter_actor_type: true, filter_actor_id: true, filter_actor_name: true,
+  cron_expression: true, timezone: true, next_fire_at: true, expires_at: true, condition: true,
+  created_by_agent: true, created_at: true,
+}).extend({
+  // System rules (child_done, blockers_done) have no fixed agent_id.
+  agent_id: z.string().nullish().transform((v) => v ?? ""),
+  waiting_source: z.enum(["self", "child_done", "blockers_done"]).catch("self"),
+  // Latest wait boundary across all overlapping active continuations on the
+  // issue (null = unbounded, undefined = older server).
+  waiting_until: z.string().nullable().optional(),
+});
 
 export const WorkspaceWakeupPageSchema = z.object({
   items: z.array(IssueWakeupSchema.omit({ instruction: true }).extend({
