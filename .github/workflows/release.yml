@@ -42,7 +42,7 @@ jobs:
         with:
           # Keep the security floor even when the setup-go manifest lags;
           # continue accepting newer patches within Go 1.27.
-          go-version: "~1.27.4"
+          go-version: "~1.27.5"
           check-latest: true
           cache-dependency-path: server/go.sum
 
@@ -79,7 +79,7 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5.6.0
         with:
-          go-version: "~1.27.4"
+          go-version: "~1.27.5"
           check-latest: true
           cache-dependency-path: server/go.sum
 
