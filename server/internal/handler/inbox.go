@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -13,6 +14,7 @@ import (
 	"github.com/multica-ai/multica/server/internal/inbox"
 	"github.com/multica-ai/multica/server/internal/logger"
 	"github.com/multica-ai/multica/server/internal/middleware"
+	"github.com/multica-ai/multica/server/internal/projectaccess"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 	"github.com/multica-ai/multica/server/pkg/protocol"
@@ -225,6 +227,91 @@ func (h *Handler) enrichInboxResponse(ctx context.Context, resp InboxItemRespons
 	return resp
 }
 
+func (h *Handler) enrichInboxItemForRequest(r *http.Request, item db.InboxItem) InboxItemResponse {
+	resp := h.enrichInboxResponse(r.Context(), inboxToResponse(item), item.IssueID)
+	if resp.IssueID == nil && strings.HasPrefix(resp.Type, "app_") {
+		if hidden, err := h.hiddenProjects(r, uuidToString(item.WorkspaceID)); err == nil {
+			slice := []InboxItemResponse{resp}
+			h.resolveAppAutopilotInboxTitles(r.Context(), item.WorkspaceID, hidden, slice)
+			resp = slice[0]
+		}
+	}
+	return resp
+}
+
+// resolveAppAutopilotInboxTitles projects visible autopilot titles onto
+// issue-less, chat-less app notifications at read time. The database row keeps
+// only the agent name so revoking a viewer's private-project membership hides
+// the autopilot title immediately across active, archived, and single-item
+// inbox responses without removing the admin's ability to handle the request.
+func (h *Handler) resolveAppAutopilotInboxTitles(ctx context.Context, wsUUID pgtype.UUID, hidden projectaccess.Hidden, items []InboxItemResponse) {
+	if len(items) == 0 {
+		return
+	}
+	var taskIDs []pgtype.UUID
+	seen := map[[16]byte]struct{}{}
+	targets := make(map[int][16]byte)
+	for i := range items {
+		it := &items[i]
+		if it.IssueID != nil || !strings.HasPrefix(it.Type, "app_") || len(it.Details) == 0 {
+			continue
+		}
+		var d struct {
+			TaskID        *string `json:"task_id"`
+			ChatSessionID *string `json:"chat_session_id"`
+		}
+		if err := json.Unmarshal(it.Details, &d); err != nil {
+			continue
+		}
+		if d.ChatSessionID != nil && *d.ChatSessionID != "" {
+			continue
+		}
+		if d.TaskID == nil || *d.TaskID == "" {
+			continue
+		}
+		tid, err := util.ParseUUID(*d.TaskID)
+		if err != nil || !tid.Valid {
+			continue
+		}
+		targets[i] = tid.Bytes
+		if _, dup := seen[tid.Bytes]; !dup {
+			seen[tid.Bytes] = struct{}{}
+			taskIDs = append(taskIDs, tid)
+		}
+	}
+	if len(taskIDs) == 0 {
+		return
+	}
+	rows, err := h.Queries.ListAutopilotInboxTitlesByTaskIDs(ctx, db.ListAutopilotInboxTitlesByTaskIDsParams{
+		WorkspaceID: wsUUID,
+		TaskIds:     taskIDs,
+	})
+	if err != nil {
+		// Fail closed: keep the stored agent name when title lookup fails.
+		return
+	}
+	titles := make(map[[16]byte]string, len(rows))
+	for _, row := range rows {
+		if !hidden.CanSeeProject(row.ProjectID) {
+			continue
+		}
+		title := strings.TrimSpace(row.AutopilotTitle)
+		if row.TriggerSummary.Valid {
+			if s := strings.TrimSpace(row.TriggerSummary.String); s != "" {
+				title = s
+			}
+		}
+		if title != "" {
+			titles[row.TaskID.Bytes] = title
+		}
+	}
+	for idx, tid := range targets {
+		if title, ok := titles[tid]; ok {
+			items[idx].Title = title
+		}
+	}
+}
+
 func (h *Handler) ListInbox(w http.ResponseWriter, r *http.Request) {
 	r, cancel := h.inboxReadRequest(r)
 	defer cancel()
@@ -277,6 +364,7 @@ func (h *Handler) ListInbox(w http.ResponseWriter, r *http.Request) {
 	for i, item := range items {
 		resp[i] = inboxRowToResponse(item, issuePrefix)
 	}
+	h.resolveAppAutopilotInboxTitles(r.Context(), wsUUID, hidden, resp)
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -358,6 +446,7 @@ func (h *Handler) ListArchivedInbox(w http.ResponseWriter, r *http.Request) {
 	for i, item := range items {
 		resp[i] = archivedInboxRowToResponse(item, issuePrefix)
 	}
+	h.resolveAppAutopilotInboxTitles(r.Context(), wsUUID, hidden, resp)
 
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -387,7 +476,7 @@ func (h *Handler) MarkInboxRead(w http.ResponseWriter, r *http.Request) {
 		"recipient_id": uuidToString(item.RecipientID),
 	})
 
-	resp := h.enrichInboxResponse(r.Context(), inboxToResponse(item), item.IssueID)
+	resp := h.enrichInboxItemForRequest(r, item)
 	writeJSON(w, http.StatusOK, inboxWriteResponse{resp, count})
 }
 
@@ -433,7 +522,7 @@ func (h *Handler) MarkInboxUnread(w http.ResponseWriter, r *http.Request) {
 		"recipient_id": uuidToString(item.RecipientID),
 	})
 
-	resp := h.enrichInboxResponse(r.Context(), inboxToResponse(item), item.IssueID)
+	resp := h.enrichInboxItemForRequest(r, item)
 	writeJSON(w, http.StatusOK, inboxWriteResponse{resp, count})
 }
 
@@ -501,7 +590,7 @@ func (h *Handler) ArchiveInboxItem(w http.ResponseWriter, r *http.Request) {
 		"recipient_id": uuidToString(item.RecipientID),
 	})
 
-	resp := h.enrichInboxResponse(r.Context(), inboxToResponse(item), item.IssueID)
+	resp := h.enrichInboxItemForRequest(r, item)
 	writeJSON(w, http.StatusOK, inboxWriteResponse{resp, count})
 }
 
@@ -546,7 +635,7 @@ func (h *Handler) UnarchiveInboxItem(w http.ResponseWriter, r *http.Request) {
 		"recipient_id": uuidToString(item.RecipientID),
 	})
 
-	resp := h.enrichInboxResponse(r.Context(), inboxToResponse(item), item.IssueID)
+	resp := h.enrichInboxItemForRequest(r, item)
 	writeJSON(w, http.StatusOK, inboxWriteResponse{resp, count})
 }
 

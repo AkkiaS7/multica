@@ -346,7 +346,7 @@ func TestAttachmentThumbnail_NonMemberGets404(t *testing.T) {
 	`).Scan(&foreignWorkspaceID); err != nil {
 		t.Fatalf("seed foreign workspace: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, `DELETE FROM workspace WHERE id = $1`, foreignWorkspaceID) })
+	t.Cleanup(func() { testPool.Exec(ctx, testutil.DeleteWorkspaceByID, foreignWorkspaceID) })
 
 	key := "thumbs/foreign.jpg"
 	store.put(key, testJPEG(t, 2000, 1500))
@@ -454,7 +454,7 @@ func TestAttachmentReads_TaskTokenStaysInItsBoundWorkspace(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(ctx, `DELETE FROM member WHERE workspace_id = $1`, otherWorkspaceID)
-		testPool.Exec(ctx, `DELETE FROM workspace WHERE id = $1`, otherWorkspaceID)
+		testPool.Exec(ctx, testutil.DeleteWorkspaceByID, otherWorkspaceID)
 	})
 	if _, err := testPool.Exec(ctx, `INSERT INTO member (workspace_id, user_id, role) VALUES ($1, $2, 'member')`, otherWorkspaceID, testUserID); err != nil {
 		t.Fatalf("seed membership: %v", err)
