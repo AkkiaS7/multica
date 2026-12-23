@@ -1643,6 +1643,11 @@ jobs:
       - name: Test build output naming
         run: bash scripts/makefile-build.test.sh
 
+      - name: Test Docker build metadata
+        env:
+          REQUIRE_DOCKER_COMPOSE: "1"
+        run: bash scripts/docker-build-metadata.test.sh
+
   frontend-quality:
     needs: changes
     if: ${{ needs.changes.outputs.quality_only == 'true' }}
