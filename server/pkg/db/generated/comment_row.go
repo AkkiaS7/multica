@@ -29,11 +29,12 @@ func (r CreateCommentRow) Comment() Comment {
 		Revision:                r.Revision,
 		DeletedAt:               r.DeletedAt,
 		SuppressedAgentIds:      r.SuppressedAgentIds,
-		IsRunFallback:           r.IsRunFallback,
 		Question:                r.Question,
 		QuestionAnswer:          r.QuestionAnswer,
 		QuestionAnsweredAt:      r.QuestionAnsweredAt,
 		QuestionAnswerCommentID: r.QuestionAnswerCommentID,
+		ReplyActions:            r.ReplyActions,
+		IsRunFallback:           r.IsRunFallback,
 		ReplySource:             r.ReplySource,
 		OnlyAgentIds:            r.OnlyAgentIds,
 	}
@@ -67,11 +68,12 @@ func (r UpdateCommentRow) Comment() Comment {
 		ActorSourceLabel:        r.ActorSourceLabel,
 		Revision:                r.Revision,
 		DeletedAt:               r.DeletedAt,
-		IsRunFallback:           r.IsRunFallback,
 		Question:                r.Question,
 		QuestionAnswer:          r.QuestionAnswer,
 		QuestionAnsweredAt:      r.QuestionAnsweredAt,
 		QuestionAnswerCommentID: r.QuestionAnswerCommentID,
+		ReplyActions:            r.ReplyActions,
+		IsRunFallback:           r.IsRunFallback,
 		ReplySource:             r.ReplySource,
 		OnlyAgentIds:            r.OnlyAgentIds,
 	}
@@ -108,5 +110,6 @@ func (r RewriteCommentRow) Comment() Comment {
 		QuestionAnswer:          r.QuestionAnswer,
 		QuestionAnsweredAt:      r.QuestionAnsweredAt,
 		QuestionAnswerCommentID: r.QuestionAnswerCommentID,
+		ReplyActions:            r.ReplyActions,
 	}
 }
