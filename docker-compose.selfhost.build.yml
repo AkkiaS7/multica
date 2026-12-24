@@ -10,6 +10,8 @@ services:
       args:
         VERSION: ${VERSION:-dev}
         COMMIT: ${COMMIT:-unknown}
+        # Full revision reported as the daemon cli_commit; falls back to COMMIT.
+        BUILD_COMMIT: ${BUILD_COMMIT:-${COMMIT:-unknown}}
         DATE: ${DATE:-unknown}
 
   frontend:
