@@ -1,4 +1,4 @@
-import type { AgentQuestionFields, CommentAuthorType, CommentReplyActionFields, CommentSupplementReceipt, Reaction } from "./comment";
+import type { AgentQuestionFields, CommentAuthorType, CommentReplyActionFields, CommentReplySource, CommentSupplementReceipt, Reaction } from "./comment";
 import type { Attachment } from "./attachment";
 
 export interface TimelineEntry extends AgentQuestionFields, CommentReplyActionFields {
@@ -48,6 +48,8 @@ export interface TimelineEntry extends AgentQuestionFields, CommentReplyActionFi
    * `isDeletedComment`.
    */
   deleted_at?: string | null;
+  /** Set only on a reply typed into a thread's input box. */
+  reply_source?: CommentReplySource | null;
   /** Set by frontend coalescing when consecutive identical activities are merged. */
   coalesced_count?: number;
   /** Client-only optimistic delivery state for newly submitted comments. */

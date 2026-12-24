@@ -9,6 +9,7 @@ import { useGlobalCommands } from "./global-commands";
 
 const state = vi.hoisted(() => ({
   v1Enabled: true,
+  feedbackDisabled: false,
   chat: {
     floatingChatEnabled: true,
     activeSessionId: null as string | null,
@@ -25,8 +26,10 @@ vi.mock("@multica/core/chat", () => ({
 }));
 
 vi.mock("@multica/core/config", () => ({
-  useConfigStore: (selector: (s: { themeStoreEnabled: boolean }) => unknown) =>
-    selector({ themeStoreEnabled: false }),
+  // publicLinks.feedbackDisabled is the fork's self-host switch (useFeedbackDisabled).
+  useConfigStore: (
+    selector: (s: { themeStoreEnabled: boolean; publicLinks: { feedbackDisabled: boolean } }) => unknown,
+  ) => selector({ themeStoreEnabled: false, publicLinks: { feedbackDisabled: state.feedbackDisabled } }),
 }));
 
 vi.mock("@multica/core/inbox/mutations", () => ({
@@ -71,6 +74,7 @@ vi.mock("../palette-context", () => ({
 describe("useGlobalCommands under Multica 1.0 outside AppShellProvider (Desktop SearchCommand)", () => {
   beforeEach(() => {
     state.v1Enabled = true;
+    state.feedbackDisabled = false;
     state.chat.floatingChatEnabled = true;
     state.chat.activeSessionId = null;
     state.chat.setOpen.mockReset();
@@ -167,5 +171,20 @@ describe("useGlobalCommands under Multica 1.0 outside AppShellProvider (Desktop 
     });
 
     expect(result.current.find((c) => c.id === "toggle-v1-layout")).toBeUndefined();
+  });
+
+  it("drops the feedback command when the deployment disables feedback", () => {
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <I18nProvider locale="en" resources={RESOURCES}>
+        {children}
+      </I18nProvider>
+    );
+    const shown = renderHook(() => useGlobalCommands([]), { wrapper });
+    expect(shown.result.current.find((c) => c.id === "feedback")).toBeDefined();
+    shown.unmount();
+
+    state.feedbackDisabled = true;
+    const hidden = renderHook(() => useGlobalCommands([]), { wrapper });
+    expect(hidden.result.current.find((c) => c.id === "feedback")).toBeUndefined();
   });
 });
