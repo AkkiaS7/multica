@@ -541,3 +541,36 @@ func TestAgentThreadReplyRootReadFailureFailsClosed(t *testing.T) {
 		requireReplySourceTaskAgents(t, fx.issueID, fx.agentID)
 	})
 }
+
+// A thread-input reply directly under an open agent question continues the
+// asking agent, as upstream routes replies under open questions (MUL-11773);
+// once the question is answered or dismissed the agent-thread rule applies again.
+func TestThreadInputReplyUnderOpenQuestionWakesAsker(t *testing.T) {
+	if testHandler == nil || testPool == nil {
+		t.Skip("database not available")
+	}
+	for _, tc := range []struct {
+		name   string
+		closed bool
+	}{
+		{name: "open question"},
+		{name: "dismissed question", closed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAgentThreadIssue(t, "squad")
+			question := `{"questions":[{"id":"q1","question":"Which option?","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}]}]}`
+			dbfx.Exec(t, `UPDATE comment SET question = $2::jsonb WHERE id = $1`, fx.rootID, question)
+			if tc.closed {
+				dbfx.Exec(t, `UPDATE comment SET question_answered_at = now() WHERE id = $1`, fx.rootID)
+			}
+			want := fx.rootBy
+			if tc.closed {
+				want = fx.leaderID
+			}
+			body := map[string]any{"content": "let me check first", "parent_id": fx.rootID, "reply_source": "thread_input"}
+			requirePreviewAgents(t, previewCommentTriggersForTest(t, fx.issueID, body), want)
+			postCommentForTriggerPreviewTest(t, fx.issueID, body)
+			requireReplySourceTaskAgents(t, fx.issueID, want)
+		})
+	}
+}

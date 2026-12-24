@@ -677,24 +677,29 @@ type ChatPinnedAgent struct {
 }
 
 type ChatSession struct {
-	ID                  pgtype.UUID        `json:"id"`
-	WorkspaceID         pgtype.UUID        `json:"workspace_id"`
-	AgentID             pgtype.UUID        `json:"agent_id"`
-	CreatorID           pgtype.UUID        `json:"creator_id"`
-	Title               string             `json:"title"`
-	SessionID           pgtype.Text        `json:"session_id"`
-	WorkDir             pgtype.Text        `json:"work_dir"`
-	Status              string             `json:"status"`
-	CreatedAt           pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
-	UnreadSince         pgtype.Timestamptz `json:"unread_since"`
-	RuntimeID           pgtype.UUID        `json:"runtime_id"`
-	LastReadAt          pgtype.Timestamptz `json:"last_read_at"`
-	IsAgentIntro        bool               `json:"is_agent_intro"`
-	PinnedAt            pgtype.Timestamptz `json:"pinned_at"`
-	ProjectID           pgtype.UUID        `json:"project_id"`
-	ExplicitlyCreatedAt pgtype.Timestamptz `json:"explicitly_created_at"`
-	IsProjectMain       bool               `json:"is_project_main"`
+	ID                      pgtype.UUID        `json:"id"`
+	WorkspaceID             pgtype.UUID        `json:"workspace_id"`
+	AgentID                 pgtype.UUID        `json:"agent_id"`
+	CreatorID               pgtype.UUID        `json:"creator_id"`
+	Title                   string             `json:"title"`
+	SessionID               pgtype.Text        `json:"session_id"`
+	WorkDir                 pgtype.Text        `json:"work_dir"`
+	Status                  string             `json:"status"`
+	CreatedAt               pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt               pgtype.Timestamptz `json:"updated_at"`
+	UnreadSince             pgtype.Timestamptz `json:"unread_since"`
+	RuntimeID               pgtype.UUID        `json:"runtime_id"`
+	LastReadAt              pgtype.Timestamptz `json:"last_read_at"`
+	IsAgentIntro            bool               `json:"is_agent_intro"`
+	PinnedAt                pgtype.Timestamptz `json:"pinned_at"`
+	ProjectID               pgtype.UUID        `json:"project_id"`
+	ExplicitlyCreatedAt     pgtype.Timestamptz `json:"explicitly_created_at"`
+	IsProjectMain           bool               `json:"is_project_main"`
+	RollingSummary          pgtype.Text        `json:"rolling_summary"`
+	RollingSummaryCursorAt  pgtype.Timestamptz `json:"rolling_summary_cursor_at"`
+	RollingSummaryCursorID  pgtype.UUID        `json:"rolling_summary_cursor_id"`
+	RollingSummaryUpdatedAt pgtype.Timestamptz `json:"rolling_summary_updated_at"`
+	SessionRolloverAt       pgtype.Timestamptz `json:"session_rollover_at"`
 }
 
 type ChatSessionAgentState struct {
@@ -827,15 +832,16 @@ type Comment struct {
 	PinnedAt                pgtype.Timestamptz `json:"pinned_at"`
 	PinnedByType            pgtype.Text        `json:"pinned_by_type"`
 	PinnedByID              pgtype.UUID        `json:"pinned_by_id"`
-	IsRunFallback           bool               `json:"is_run_fallback"`
-	ReplySource             pgtype.Text        `json:"reply_source"`
-	OnlyAgentIds            []pgtype.UUID      `json:"only_agent_ids"`
 	ActorSource             pgtype.Text        `json:"actor_source"`
 	ActorSourceLabel        pgtype.Text        `json:"actor_source_label"`
 	Question                []byte             `json:"question"`
 	QuestionAnswer          []byte             `json:"question_answer"`
 	QuestionAnsweredAt      pgtype.Timestamptz `json:"question_answered_at"`
 	QuestionAnswerCommentID pgtype.UUID        `json:"question_answer_comment_id"`
+	ReplyActions            []byte             `json:"reply_actions"`
+	IsRunFallback           bool               `json:"is_run_fallback"`
+	ReplySource             pgtype.Text        `json:"reply_source"`
+	OnlyAgentIds            []pgtype.UUID      `json:"only_agent_ids"`
 }
 
 type CommentDeliveryObligation struct {
@@ -2015,6 +2021,7 @@ type Project struct {
 	CheckinLastActivityAt    pgtype.Timestamptz `json:"checkin_last_activity_at"`
 	CheckinLastOverviewHash  pgtype.Text        `json:"checkin_last_overview_hash"`
 	CheckinLastResourcesHash pgtype.Text        `json:"checkin_last_resources_hash"`
+	CheckinQuietHours        []byte             `json:"checkin_quiet_hours"`
 }
 
 type ProjectFolder struct {
@@ -2053,6 +2060,20 @@ type ProjectSubscriber struct {
 	ProjectID   pgtype.UUID        `json:"project_id"`
 	UserID      pgtype.UUID        `json:"user_id"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type QoderSessionCleanup struct {
+	ID            pgtype.UUID        `json:"id"`
+	WorkspaceID   pgtype.UUID        `json:"workspace_id"`
+	SessionID     string             `json:"session_id"`
+	Reason        string             `json:"reason"`
+	Status        string             `json:"status"`
+	Attempts      int32              `json:"attempts"`
+	NextAttemptAt pgtype.Timestamptz `json:"next_attempt_at"`
+	LastErrorCode string             `json:"last_error_code"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	CompletedAt   pgtype.Timestamptz `json:"completed_at"`
 }
 
 type QuickAction struct {
@@ -2268,6 +2289,21 @@ type SquadMember struct {
 	MemberID   pgtype.UUID        `json:"member_id"`
 	Role       string             `json:"role"`
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type StorageCleanupPreview struct {
+	WorkspaceID pgtype.UUID        `json:"workspace_id"`
+	ID          pgtype.UUID        `json:"id"`
+	CreatedBy   pgtype.UUID        `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type StorageCleanupPreviewAttachment struct {
+	WorkspaceID  pgtype.UUID `json:"workspace_id"`
+	PreviewID    pgtype.UUID `json:"preview_id"`
+	AttachmentID pgtype.UUID `json:"attachment_id"`
+	IssueID      pgtype.UUID `json:"issue_id"`
+	CommentID    pgtype.UUID `json:"comment_id"`
 }
 
 type SysCronExecution struct {

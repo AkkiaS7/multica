@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -476,7 +477,8 @@ type Handler struct {
 	// MUL-4309, so it is internal-only now. Always non-nil (New builds it from
 	// Config); when unconfigured its Enabled() reports false and callers fall
 	// back silently.
-	LLM *llm.Client
+	LLM               *llm.Client
+	issueTitleRunning *atomic.Int32
 	// VCSSecretBox encrypts/decrypts per-workspace Git provider access tokens and
 	// webhook secrets at rest (Forgejo / Gitea / GitLab). Nil when
 	// MULTICA_VCS_SECRET_KEY is unset; connect returns 403 and webhook returns 404
@@ -564,10 +566,12 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 	}
 	taskSvc.Analytics = analyticsClient
 	taskSvc.SourceContextStorage = store
-	// Chat follow-up suggestions run through the same internal LLM layer that
-	// backs auto-titling. A deployment with no MULTICA_LLM_* configuration gets
-	// a disabled client, which turns the feature off rather than failing.
+	// Chat follow-up suggestions and Project chat rolling summaries run through
+	// the same internal LLM layer that backs auto-titling. A deployment with no
+	// MULTICA_LLM_* configuration gets a disabled client, which turns LLM
+	// assistance off rather than failing.
 	taskSvc.QuickActions = llmClient
+	taskSvc.RollingSummary = llmClient
 	h := &Handler{
 		Queries:                      queries,
 		ReadSelector:                 dbreader.NewPrimaryOnly(queries),
@@ -607,9 +611,13 @@ func New(queries *db.Queries, txStarter txStarter, hub *realtime.Hub, bus *event
 			ServiceToken: cfg.CloudServiceToken,
 			Timeout:      cfg.CloudTimeout,
 		}),
-		LLM: llmClient,
-		cfg: cfg,
+		LLM:               llmClient,
+		issueTitleRunning: &atomic.Int32{},
+		cfg:               cfg,
 	}
+	// Assigned after construction: the Handler that dispatches is itself built
+	// from this TaskService.
+	taskSvc.CommentTriggers = h
 	h.WebhookDeliveryWorker = NewWebhookDeliveryWorker(h)
 	// The default passthrough scheduler reports sweeper-race recoveries so the
 	// daemon:register refresh fires even without the production batched wiring.

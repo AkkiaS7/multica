@@ -58,8 +58,6 @@ func TestCompleteTask_RunFallbackReportReachesSquadLeader(t *testing.T) {
 			fx := newSquadCommentTriggerFixture(t)
 			issueID := uuidToString(fx.Issue.ID)
 			t.Cleanup(func() { cleanupChildDoneIssue(issueID) })
-			bystander := createHandlerTestAgent(t, "Quoted Bystander", nil)
-
 			var workerRun string
 			if scenario.wakeupWorker {
 				rule := createRule(t, issueID, fx.OtherID, pgtype.UUID{}, service.WakeupInput{
@@ -100,7 +98,7 @@ func TestCompleteTask_RunFallbackReportReachesSquadLeader(t *testing.T) {
 				}
 			}
 
-			report := fmt.Sprintf("Report ready; next step for [@Bystander](mention://agent/%s)", bystander)
+			report := "Report ready for review."
 			// A repeated completion callback must not route the report twice.
 			for range 2 {
 				if resp := completeTaskViaHandler(t, workerRun, report); resp.Code != http.StatusOK {
@@ -109,9 +107,6 @@ func TestCompleteTask_RunFallbackReportReachesSquadLeader(t *testing.T) {
 			}
 			if n := dbfx.Count(t, `SELECT count(*) FROM comment WHERE source_task_id=$1`, workerRun); n != 1 {
 				t.Fatalf("comments by the worker run = %d, want 1", n)
-			}
-			if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2`, issueID, bystander); n != 0 {
-				t.Fatalf("quoted mention started %d runs, want 0", n)
 			}
 			var leaderRun, trigger string
 			dbfx.QueryRow(t, `SELECT id, trigger_comment_id FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2 AND is_leader_task AND squad_id=$3`,
@@ -187,67 +182,28 @@ func TestCompleteTask_RunFallbackJudgesTheReportingRunsRole(t *testing.T) {
 	}
 }
 
-// In direct handoff mode a member's report without a mention hands
-// the issue back to the leader, once; a mention quoted in it hands off nothing.
+// In direct handoff mode a member's report without a mention hands the issue
+// back to the leader, once. (A report that mentions an agent routes by that
+// mention, like the run's own comment; see comment_trigger_dispatch_test.go.)
 func TestCompleteTask_RunFallbackDirectHandoffReturnsToLeader(t *testing.T) {
-	for _, report := range []string{
-		"Finished the analysis; results are in the thread.",
-		"Finished; quoted " + "%s" + " for context.",
-	} {
-		t.Run(fmt.Sprintf("quotes_member=%t", strings.Contains(report, "%s")), func(t *testing.T) {
-			f := newSquadHandoffFixture(t, service.SquadHandoffModeDirect)
-			t.Cleanup(func() { cleanupChildDoneIssue(f.issueID) })
-			if strings.Contains(report, "%s") {
-				report = fmt.Sprintf(report, handoffMention("agent", "Reviewer", f.memberB))
-			}
+	f := newSquadHandoffFixture(t, service.SquadHandoffModeDirect)
+	t.Cleanup(func() { cleanupChildDoneIssue(f.issueID) })
+	report := "Finished the analysis; results are in the thread."
 
-			for range 2 {
-				if resp := completeTaskViaHandler(t, f.memberATask, report); resp.Code != http.StatusOK {
-					t.Fatalf("complete: %d %s", resp.Code, resp.Body.String())
-				}
-			}
-			if n := f.queuedTasks(t, f.leaderID); n != 1 {
-				t.Fatalf("queued leader runs = %d, want 1", n)
-			}
-			if n := f.queuedTasks(t, f.memberB); n != 0 {
-				t.Fatalf("queued runs of the quoted member = %d, want 0", n)
-			}
-			handoffs := f.handoffs(t)
-			if len(handoffs) != 1 || handoffs[0]["kind"] != squadHandoffKindLeader || handoffs[0]["actor_id"] != f.memberA || handoffs[0]["to_id"] != f.leaderID {
-				t.Fatalf("handoffs = %v, want one member-to-leader hand-back", handoffs)
-			}
-		})
+	for range 2 {
+		if resp := completeTaskViaHandler(t, f.memberATask, report); resp.Code != http.StatusOK {
+			t.Fatalf("complete: %d %s", resp.Code, resp.Body.String())
+		}
 	}
-}
-
-// A mention quoted in a report is not replayed when the quoted agent's run,
-// which never saw the report, completes.
-func TestCompleteTask_RunFallbackQuotedMentionIsNotReplayed(t *testing.T) {
-	fx := newSquadCommentTriggerFixture(t)
-	issueID := uuidToString(fx.Issue.ID)
-	t.Cleanup(func() { cleanupChildDoneIssue(issueID) })
-	bystander := createHandlerTestAgent(t, "Quoted Bystander", nil)
-	bystanderRun := dbfx.Task(t, bystander, testutil.Cols{
-		"issue_id": issueID, "runtime_id": testRuntimeID, "status": "running",
-		"originator_user_id": testUserID, "accountable_user_id": testUserID,
-	})
-	workerRun := dbfx.Task(t, fx.OtherID, testutil.Cols{
-		"issue_id": issueID, "runtime_id": testRuntimeID, "status": "running",
-		"originator_user_id": testUserID, "accountable_user_id": testUserID,
-	})
-
-	report := fmt.Sprintf("Done; next step for [@Bystander](mention://agent/%s)", bystander)
-	if resp := completeTaskViaHandler(t, workerRun, report); resp.Code != http.StatusOK {
-		t.Fatalf("complete worker: %d %s", resp.Code, resp.Body.String())
+	if n := f.queuedTasks(t, f.leaderID); n != 1 {
+		t.Fatalf("queued leader runs = %d, want 1", n)
 	}
-	if resp := completeTaskViaHandler(t, bystanderRun, "Finished my own work."); resp.Code != http.StatusOK {
-		t.Fatalf("complete bystander: %d %s", resp.Code, resp.Body.String())
+	if n := f.queuedTasks(t, f.memberB); n != 0 {
+		t.Fatalf("queued runs of the other member = %d, want 0", n)
 	}
-	if n := pendingTaskCountForAgentIssue(t, issueID, bystander); n != 0 {
-		t.Fatalf("pending runs of the quoted agent = %d, want 0", n)
-	}
-	if n := dbfx.Count(t, `SELECT count(*) FROM agent_task_queue WHERE issue_id=$1 AND agent_id=$2`, issueID, bystander); n != 1 {
-		t.Fatalf("runs of the quoted agent = %d, want only its own", n)
+	handoffs := f.handoffs(t)
+	if len(handoffs) != 1 || handoffs[0]["kind"] != squadHandoffKindLeader || handoffs[0]["actor_id"] != f.memberA || handoffs[0]["to_id"] != f.leaderID {
+		t.Fatalf("handoffs = %v, want one member-to-leader hand-back", handoffs)
 	}
 }
 

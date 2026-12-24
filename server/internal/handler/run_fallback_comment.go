@@ -5,50 +5,16 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/multica-ai/multica/server/internal/service"
-	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
 )
 
 // A run that ends without posting a comment gets its final output posted for
-// it (TaskService.CompleteTaskWithTransition). That report is the run's reply,
-// so it is routed the way the run's own comment would have been: a squad
-// worker's report reaches its leader, in direct handoff mode as a hand-back to
-// the leader. Mentions quoted in the report start nothing (see
-// commentTriggerComputeOptions.IsRunFallback).
-
-// dispatchRunFallbackComment routes the report a completion just synthesized.
-// The run is already terminal, so its originator comes from the task itself,
-// as a live run's CLI comment would get it from its task token.
-func (h *Handler) dispatchRunFallbackComment(ctx context.Context, task *db.AgentTaskQueue, comment *db.Comment) {
-	if task == nil || comment == nil || !comment.IsRunFallback || comment.SourceTaskID != task.ID {
-		return
-	}
-	issue, err := h.Queries.GetIssue(ctx, comment.IssueID)
-	if err != nil {
-		return
-	}
-	var parent *db.Comment
-	if comment.ParentID.Valid {
-		if row, err := h.Queries.GetCommentInWorkspace(ctx, db.GetCommentInWorkspaceParams{
-			ID:          comment.ParentID,
-			WorkspaceID: issue.WorkspaceID,
-		}); err == nil {
-			parent = &row
-		}
-	}
-	// The no-agent-route result is a hint for the agent that posts a comment
-	// from a live run; this run has ended, so there is nobody to tell.
-	_, _ = h.triggerTasksForComment(ctx, issue, *comment, parent, "agent", uuidToString(comment.AuthorID), uuidToString(task.OriginatorUserID), nil, commentSteerRequest{})
-}
-
-// runCommentMentions is the mentions a comment routes by. A synthesized run
-// report routes by none.
-func runCommentMentions(content string, opts commentTriggerComputeOptions) []util.Mention {
-	if opts.IsRunFallback {
-		return nil
-	}
-	return util.ParseMentions(content)
-}
+// it (TaskService.CompleteTaskWithTransition), marked is_run_fallback and
+// dispatched through DispatchSynthesizedCommentTriggers. That report is the
+// run's reply, so it is routed the way the run's own comment would have been:
+// a squad worker's report reaches its leader, in direct handoff mode as a
+// hand-back to the leader. The helpers below judge such a report by the exact
+// run that wrote it.
 
 // commentHandoffAuthor is directSquadHandoffAuthor, except that a run report
 // of the leader agent's worker run in its own direct squad speaks as that

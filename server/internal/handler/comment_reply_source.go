@@ -59,11 +59,18 @@ func parseCommentReplySource(w http.ResponseWriter, raw *string, hasParent bool)
 // and keep their existing routing. So are replies aimed at an agent comment
 // (Reply action, quoted selection, or an API client without reply_source) and
 // every reply in a member-started thread.
+//
+// A reply directly under an open agent question card is not handled here
+// either: it continues the asking agent through the thread-parent route, as
+// upstream routes replies under open questions (MUL-11773).
 func (h *Handler) routeAgentThreadReplyToAssignee(ctx context.Context, issue db.Issue, parent *db.Comment, actorID string, opts commentTriggerComputeOptions) ([]commentAgentTrigger, bool) {
 	if parent == nil || !parent.ID.Valid {
 		return nil, false
 	}
 	if parent.DeletedAt.Valid {
+		return nil, false
+	}
+	if isOpenAgentQuestion(parent) {
 		return nil, false
 	}
 	threadInput := opts.ReplySource == commentReplySourceThreadInput
@@ -103,6 +110,13 @@ func (h *Handler) routeAgentThreadReplyToAssignee(ctx context.Context, issue db.
 		return []commentAgentTrigger{trigger}, true
 	}
 	return nil, true
+}
+
+// isOpenAgentQuestion reports an agent question card that is still waiting
+// for its answer: not answered, not dismissed and not deleted.
+func isOpenAgentQuestion(c *db.Comment) bool {
+	return c != nil && c.AuthorType == "agent" && c.Question != nil &&
+		!c.QuestionAnsweredAt.Valid && !c.DeletedAt.Valid
 }
 
 // withStoredRouting copies a comment's stored routing inputs (reply_source,
