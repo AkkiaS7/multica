@@ -369,9 +369,11 @@ function ReplyInput({
         const untouched = live === undefined || live === submittedEntryRef.current;
         if (untouched) {
           if (withoutAnnotations) {
-            // The question card still holds the annotations.
+            // The question card still holds the annotations; this reply's
+            // Reply-action aim and resend limit are consumed with it.
             store.setDraft(draftKey, "");
             store.setAttachments(draftKey, []);
+            store.setReplyAim(draftKey, null);
           } else store.clearDraft(draftKey);
         }
         if (!mountedRef.current || !untouched) return;
