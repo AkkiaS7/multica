@@ -6,7 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiInstance } from "../api";
 import { ApiClient, ApiError } from "../api/client";
-import { configStore } from "../config";
+import { configStore, DEFAULT_PUBLIC_LINKS } from "../config";
 import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "../feature-flags";
 import { daemonCommands } from "../runtimes/commands";
 import {
@@ -294,6 +294,44 @@ describe("AuthInitializer recovery", () => {
     await waitFor(() => {
       expect(configStore.getState().attachmentPublicUrl).toBe("https://api.example.test");
     });
+  });
+
+  it("publishes the self-hosted public links from the config", async () => {
+    configStore.getState().setPublicLinks(DEFAULT_PUBLIC_LINKS);
+    const api = makeApi({
+      getConfig: vi.fn().mockResolvedValue({
+        docs_url: "/docs",
+        support_email: "help@example.com",
+        official_links_hidden: true,
+      }),
+    });
+    renderInitializer({ api });
+
+    await waitFor(() => {
+      expect(configStore.getState().publicLinks).toMatchObject({
+        docsUrl: "/docs",
+        supportEmail: "help@example.com",
+        officialLinksHidden: true,
+        githubStarsDisabled: false,
+        cliInstall: null,
+      });
+    });
+    configStore.getState().setPublicLinks(DEFAULT_PUBLIC_LINKS);
+  });
+
+  it.each([
+    { name: "serves the store", response: { theme_store_enabled: true }, enabled: true },
+    { name: "omits the store flag", response: {}, enabled: false },
+    { name: "turns the store off", response: { theme_store_enabled: false }, enabled: false },
+  ])("publishes the theme store switch when the server $name", async ({ response, enabled }) => {
+    configStore.getState().setThemeStoreEnabled(!enabled);
+    renderInitializer({ api: makeApiWithConfigResponse(response) });
+
+    await waitFor(() => {
+      expect(configStore.getState().daemonConfigStatus).toBe("ready");
+    });
+    expect(configStore.getState().themeStoreEnabled).toBe(enabled);
+    configStore.getState().setThemeStoreEnabled(false);
   });
 
   it("keeps the token and recovers on the online event after a network failure", async () => {

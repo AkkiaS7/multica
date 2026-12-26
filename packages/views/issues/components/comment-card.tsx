@@ -48,7 +48,7 @@ import { AppCallChips } from "./app-call-chips";
 import { useCommentTriggerPreview } from "../hooks/use-comment-trigger-preview";
 import { useRecipientActions } from "../hooks/use-recipient-actions";
 import { SteerBadge, SteerReceipts } from "./steer-receipts";
-import type { AgentTask, TimelineEntry, Attachment, UpdateIssueRequest } from "@multica/core/types";
+import type { AgentTask, TimelineEntry, Attachment, CommentReplySource, UpdateIssueRequest } from "@multica/core/types";
 import { contentReferencesAttachment } from "@multica/core/types";
 import { isDeletedComment } from "@multica/core/issues/comment-deletion";
 import { usePendingAnnotatedAnswerIds } from "@multica/core/issues/mutations";
@@ -76,6 +76,7 @@ import {
   stableCommentKey,
   usePendingCommentsStore,
 } from "@multica/core/issues/stores/pending-comments-store";
+import { isReplyDraftTargetMissing, replyDraftRouting, type ReplyDraftRouting } from "@multica/core/issues/reply-draft-routing";
 import { isImeComposing } from "@multica/core/utils";
 import { useT } from "../../i18n";
 import { commentWriteErrorMessage } from "../comment-write-error";
@@ -198,6 +199,8 @@ interface CommentCardProps {
     suppressAgentIds?: string[],
     steerTaskIds?: string[],
     attachments?: Attachment[],
+    replySource?: CommentReplySource,
+    onlyAgentIds?: string[],
   ) => Promise<string | boolean>;
   onReplyAccepted?: (commentId: string, rootId?: string) => void;
   onRetryPendingComment?: (clientId: string) => void;
@@ -1128,7 +1131,8 @@ function CommentRowImpl({
   onPinToggle?: (commentId: string, pinned: boolean) => void;
   onCopyLink?: (commentId: string) => void;
   /** Moves the caret into the thread's reply box. */
-  onFocusReply?: () => void;
+  /** Aims the thread reply box at this row (fork #38), then focuses it. */
+  onFocusReply?: (target: TimelineEntry) => void;
   onRetryPendingComment?: (clientId: string) => void;
   onEditPendingComment?: (clientId: string) => void;
   onDiscardPendingComment?: (clientId: string) => void;
@@ -1182,7 +1186,7 @@ function CommentRowImpl({
       : { icon: <CheckCircle2 className="h-3.5 w-3.5" />, label: t(($) => $.comment.resolve.resolve_with_comment_action), onSelect: () => onResolveToggle(entry.id, true) }),
     onPinToggle,
     onStartEdit: () => setEditing(true),
-    onReply: onFocusReply && afterClose.schedule(onFocusReply),
+    onReply: onFocusReply && afterClose.schedule(() => onFocusReply(entry)),
     onAddReaction: afterClose.schedule(() => setReactionOpen(true)),
     onCopyLink,
     onCreateSubIssue,
@@ -1632,11 +1636,42 @@ function CommentCardImpl({
   const draftReplyTarget = useCommentDraftStore((s) => s.drafts[threadDraftKey]?.replyTarget);
   const sendsAnnotations = !questionId || !!annotation.composer;
   const replyTarget = sendsAnnotations ? draftReplyTarget : undefined;
-  const replyTargetId = replyTarget?.commentId ?? entry.id;
-  // A deleted target's tombstone is as gone as a removed row.
-  const isReplyTargetMissing = (id: string) => id !== entry.id
-    && !replies.some((r) => r.id === id && !isDeletedComment(r));
-  const replyTargetMissing = !!replyTarget && isReplyTargetMissing(replyTargetId);
+  // Select the routing fields one by one: the whole draft changes on every keystroke.
+  const replyAim = useCommentDraftStore((s) => s.drafts[threadDraftKey]?.replyAim);
+  const replyOnlyAgentIds = useCommentDraftStore((s) => s.drafts[threadDraftKey]?.replyOnlyAgentIds);
+  // Where the thread box sends is read from the reply
+  // draft only (replyDraftRouting), both to render and to send. A comment's
+  // Reply action aims the draft at that comment so the reply wakes its author;
+  // with no aim or quote it is a thread_input reply, which in an agent-started
+  // thread wakes the issue's assignee. An aim or a quote at a deleted comment —
+  // the root included, whose tombstone no longer speaks for its author —
+  // blocks sending until the author returns to the thread; a plain thread
+  // reply still posts under a deleted root.
+  const aimed = replyAim;
+  const setReplyAim = useCommentDraftStore((s) => s.setReplyAim);
+  // Quote and Reply-action targets are checked alike (isReplyDraftTargetMissing).
+  const routingMissing = (routing: ReplyDraftRouting, thread = { entry, replies }) =>
+    isReplyDraftTargetMissing(routing, thread);
+  // The send re-checks its target after stopping runs, which awaits the
+  // server: judge deletion by the thread as this card last rendered it, and
+  // once the card is gone treat the target as unconfirmed (cancel, keep the
+  // draft) rather than trust the thread it saw when the send started.
+  const liveThreadRef = useRef({ entry, replies });
+  useLayoutEffect(() => {
+    liveThreadRef.current = { entry, replies };
+  }, [entry, replies]);
+  const mountedRef = useRef(false);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const draftRouting = replyDraftRouting({ replyTarget, replyAim, replyOnlyAgentIds }, entry.id);
+  const replyTargetId = draftRouting.parentId;
+  const replyTargetMissing = routingMissing(draftRouting);
+  const aimedActorName = (id: string) => {
+    const target = id === entry.id ? entry : replies.find((r) => r.id === id);
+    return target ? target.actor_name || getActorName(target.actor_type, target.actor_id) : "";
+  };
   const isCollapsed = useCommentCollapseStore((s) => s.isCollapsed(issueId, entry.id));
   const toggleCollapse = useCommentCollapseStore((s) => s.toggle);
   const open = !isCollapsed;
@@ -1679,6 +1714,14 @@ function CommentCardImpl({
     if (!open) toggleCollapse(issueId, entry.id);
     requestAnimationFrame(() => replyBoxRef.current?.focus());
   }, [entry.id, issueId, onResolvedExpandChange, open, replyFolded, toggleCollapse]);
+  // Stable so memoized reply rows skip re-rendering when the root updates;
+  // the name lookup is read at click time.
+  const getActorNameRef = useRef(getActorName);
+  getActorNameRef.current = getActorName;
+  const aimReply = useCallback((target: TimelineEntry) => {
+    setReplyAim(threadDraftKey, { commentId: target.id, actorName: target.actor_name || getActorNameRef.current(target.actor_type, target.actor_id) });
+    focusReply();
+  }, [focusReply, setReplyAim, threadDraftKey]);
   const menuGroups = useCommentMenuGroups({
     entry,
     editing,
@@ -1689,7 +1732,7 @@ function CommentCardImpl({
       : { icon: <CheckCircle2 className="h-3.5 w-3.5" />, label: t(($) => $.comment.resolve.resolve_thread_action), onSelect: () => onResolveToggle(entry.id, true) }),
     onPinToggle,
     onStartEdit: () => setEditing(true),
-    onReply: currentUserId ? afterClose.schedule(focusReply) : undefined,
+    onReply: currentUserId ? afterClose.schedule(() => aimReply(entry)) : undefined,
     onAddReaction: afterClose.schedule(() => setReactionOpen(true)),
     onCopyLink,
     onCreateSubIssue,
@@ -1803,7 +1846,7 @@ function CommentCardImpl({
             onUpdateIssue={onUpdateIssue}
             onPinToggle={onPinToggle}
             onCopyLink={onCopyLink}
-            onFocusReply={currentUserId ? focusReply : undefined}
+            onFocusReply={currentUserId ? aimReply : undefined}
             onRetryPendingComment={onRetryPendingComment}
             onEditPendingComment={onEditPendingComment}
             onDiscardPendingComment={onDiscardPendingComment}
@@ -2351,19 +2394,30 @@ function CommentCardImpl({
                   draftKey={threadDraftKey}
                   onEditAnnotation={(id) => annotation.editAnnotation(id, true)}
                   steerByDefault={steerThreadRunByDefault}
-                  onSubmit={(content, attachmentIds, suppressAgentIds, steerTaskIds, attachments) => {
-                    // The popup can save the first annotation and submit in the same event.
-                    const targetId = (sendsAnnotations && useCommentDraftStore.getState().drafts[threadDraftKey]?.replyTarget?.commentId) || entry.id;
-                    if (isReplyTargetMissing(targetId)) return Promise.resolve(false);
+                  routing={draftRouting}
+                  resolveRouting={() => {
+                    const draft = useCommentDraftStore.getState().drafts[threadDraftKey];
+                    // A quote picks the target only for a send that takes the annotations along.
+                    const routing = replyDraftRouting(draft && !sendsAnnotations ? { ...draft, replyTarget: undefined } : draft, entry.id);
+                    return { ...routing, missing: !mountedRef.current || routingMissing(routing, liveThreadRef.current) };
+                  }}
+                  aimedAt={aimed && !replyTarget ? { name: aimed.actorName || aimedActorName(aimed.commentId), missing: replyTargetMissing, onClear: () => setReplyAim(threadDraftKey, null) } : undefined}
+                  onSubmit={(content, attachmentIds, suppressAgentIds, steerTaskIds, attachments, routing) => {
+                    // ReplyInput checked this routing and sends exactly it.
+                    if (!routing || routing.missing) return Promise.resolve(false);
+                    if (routing.replySource || routing.onlyAgentIds) {
+                      return onReply(routing.parentId, content, attachmentIds, suppressAgentIds, steerTaskIds, attachments?.length ? attachments : undefined, routing.replySource, ...(routing.onlyAgentIds ? [routing.onlyAgentIds] : []));
+                    }
                     return attachments?.length
-                      ? onReply(targetId, content, attachmentIds, suppressAgentIds, steerTaskIds, attachments)
-                      : onReply(targetId, content, attachmentIds, suppressAgentIds, steerTaskIds);
+                      ? onReply(routing.parentId, content, attachmentIds, suppressAgentIds, steerTaskIds, attachments)
+                      : onReply(routing.parentId, content, attachmentIds, suppressAgentIds, steerTaskIds);
                   }}
                   optimistic
                   onOptimisticSend={onReplyAccepted ? () => {
                     const latest = usePendingCommentsStore.getState().byIssue[issueId]?.at(-1);
                     onReplyAccepted(latest?.clientId ?? entry.id, entry.id);
                   } : undefined}
+                  // Sending clears the reply draft, and the aim with it.
                   onAccepted={expandBody}
                 />
               </div>
