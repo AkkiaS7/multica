@@ -49,6 +49,7 @@ for (const [name, files, selected] of [
   ["container entrypoint", ["docker/entrypoint.sh"], ["scripts"]],
   ["selfhost config", [".env.example"], ["backend", "scripts", "installer"]],
   ["selfhost compose", ["docker-compose.selfhost.yml"], ["backend", "scripts", "installer"]],
+  ["Docker build metadata", ["Dockerfile"], ["scripts"]],
   ["local environment config", [".multica/environments.toml"], ["backend", "scripts"]],
   ["plugin example", ["examples/plugins/hello-panel/multica.plugin.json"], ["backend"]],
   ["shell installer", ["scripts/install.sh"], ["scripts", "installer"]],

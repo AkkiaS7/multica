@@ -239,6 +239,7 @@ jobs:
           build-args: |
             VERSION=${{ needs.verify.outputs.tag_name }}
             COMMIT=${{ github.sha }}
+            BUILD_COMMIT=${{ github.sha }}
           outputs: type=image,name=ghcr.io/akkias7/multica-backend,push-by-digest=true,name-canonical=true,push=true
 
       - name: Export digest

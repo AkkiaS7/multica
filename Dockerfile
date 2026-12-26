@@ -21,13 +21,16 @@ COPY server/ ./server/
 # re-download every module on each run.
 #
 # One -ldflags for all binaries: -X is a no-op for binaries that don't declare
-# main.version / main.commit / main.date (only cmd/server and cmd/multica do).
+# main.version / main.commit / main.buildCommit / main.date (only cmd/server and
+# cmd/multica do). main.buildCommit is the full revision the daemon reports as
+# cli_commit; BUILD_COMMIT defaults to COMMIT for callers that pass only that.
 ARG VERSION=dev
 ARG COMMIT=unknown
+ARG BUILD_COMMIT=$COMMIT
 ARG DATE=unknown
 RUN --mount=type=cache,target=/root/.cache/go-build \
     cd server && CGO_ENABLED=0 go build \
-      -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
+      -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildCommit=${BUILD_COMMIT} -X main.date=${DATE}" \
       -o bin/ \
       ./cmd/server ./cmd/multica ./cmd/migrate ./cmd/maintenance \
       ./cmd/backfill_task_usage_hourly ./cmd/backfill_codex_usage_cache \
