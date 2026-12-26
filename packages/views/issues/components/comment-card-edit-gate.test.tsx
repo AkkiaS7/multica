@@ -183,25 +183,27 @@ const entry: TimelineEntry = {
 
 function renderCard(onEdit = vi.fn().mockResolvedValue(undefined), overrides: Partial<ComponentProps<typeof CommentCard>> = {}) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const card = (props: Partial<ComponentProps<typeof CommentCard>>) => (
+  const onReply = vi.fn().mockResolvedValue(true);
+  const onDelete = vi.fn();
+  const onToggleReaction = vi.fn();
+  const card = (props: Partial<ComponentProps<typeof CommentCard>> = {}) => (
     <QueryClientProvider client={qc}>
       <CommentCard
         issueId="issue-1"
         entry={entry}
         replies={[]}
         currentUserId="user-1"
-        onReply={vi.fn().mockResolvedValue(true)}
+        onReply={onReply}
         onEdit={onEdit}
-        onDelete={vi.fn()}
-        onToggleReaction={vi.fn()}
+        onDelete={onDelete}
+        onToggleReaction={onToggleReaction}
+        {...overrides}
         {...props}
       />
     </QueryClientProvider>
   );
-  const view = renderWithI18n(card(overrides));
-  // Same card instance, new props (e.g. a reply deleted while it is open).
-  const rerenderCard = (next: Partial<ComponentProps<typeof CommentCard>>) => view.rerender(card({ ...overrides, ...next }));
-  return { ...view, onEdit, rerenderCard };
+  const view = renderWithI18n(card());
+  return { ...view, onEdit, rerenderCard: (props: Partial<ComponentProps<typeof CommentCard>>) => view.rerender(card(props)) };
 }
 
 /** Open the row's ⋯ menu and click Edit. The trigger is icon-only with no
@@ -244,6 +246,23 @@ describe("comment edit — draft snapshot", () => {
 });
 
 describe("comment edit — content conflict", () => {
+  it("preserves the original save base when the thread is collapsed during an edit", async () => {
+    const { onEdit, rerenderCard } = renderCard();
+    await startEditing();
+    fireEvent.change(screen.getByTestId("editor"), { target: { value: "My local edit" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Collapse thread" }));
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    rerenderCard({ entry: { ...entry, content: "An edit from another session", revision: 8 } });
+    fireEvent.click(screen.getByRole("button", { name: "Expand thread" }));
+    fireEvent.click(getSaveButton());
+
+    await waitFor(() =>
+      expect(onEdit).toHaveBeenCalledWith("comment-1", "My local edit", [], undefined, "Original body"),
+    );
+    await waitFor(() => expect(screen.queryByTestId("editor")).not.toBeInTheDocument());
+  });
+
   it("keeps the local draft visible and resubmits with the captured content", async () => {
     const onEdit = vi.fn().mockRejectedValue({
       body: { code: "revision_conflict" },

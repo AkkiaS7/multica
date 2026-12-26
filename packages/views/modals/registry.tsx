@@ -21,7 +21,6 @@ import { DeleteIssueConfirmModal } from "./delete-issue-confirm";
 import { RunConfirmModal } from "./run-confirm";
 import { InboxSnoozeDialog } from "../inbox/components/inbox-snooze-dialog";
 import { WorkflowHandoffModal } from "./workflow-handoff";
-import { LimitRecoveryDialog } from "./limit-recovery-dialog";
 import { useFeedbackDisabled } from "../common/public-links";
 import { ThemeStoreModal } from "../settings/components/themes-dialog";
 
@@ -314,7 +313,6 @@ export function ModalRegistry() {
   return (
     <>
       {activeModal}
-      <LimitRecoveryDialog />
       {FoldersHost && <FoldersHost />}
       {SecretScanningHost && <SecretScanningHost />}
     </>

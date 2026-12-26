@@ -6,6 +6,7 @@ import type { Editor } from "@tiptap/core";
 import { configureShortcutPlatform, createShortcutChord, useShortcutStore } from "@multica/core/shortcuts";
 import { WorkspaceSlugProvider } from "@multica/core/paths";
 import { useCommentDraftStore } from "@multica/core/issues/stores";
+import { replyDraftRouting, type ReplyDraftRouting } from "@multica/core/issues/reply-draft-routing";
 import { composeAnnotatedReply, type ReplyAnnotation } from "@multica/core/drafts/reply-annotation";
 import { toast } from "sonner";
 import { renderWithI18n } from "../../test/i18n";
@@ -30,9 +31,11 @@ vi.mock("@multica/core/api", async (original) => {
 });
 
 const key = "reply:issue:root" as const;
-type Submit = (content: string, attachments?: string[], suppress?: string[], steer?: string[]) => Promise<string | boolean>;
-function Fixture({ deleted = false, description = false, onSubmit = async () => false }: {
-  deleted?: boolean; description?: boolean; onSubmit?: Submit;
+type Submit = (content: string, attachments?: string[], suppress?: string[], steer?: string[], uploads?: unknown, routing?: ReplyDraftRouting) => Promise<string | boolean>;
+function Fixture({ deleted = false, description = false, question = false, routed = false, onSubmit = async () => false }: {
+  deleted?: boolean; description?: boolean; question?: boolean; onSubmit?: Submit;
+  /** Route like CommentCard (fork #38): Reply-action aim and resend limit come from the draft. */
+  routed?: boolean;
 }) {
   const [client] = useState(() => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -40,17 +43,29 @@ function Fixture({ deleted = false, description = false, onSubmit = async () => 
     return client;
   });
   const annotations = useCommentAnnotations({ issueId: "issue", draftKey: description ? "new:issue" : key, enabled: true,
+    questionId: question ? "question" : undefined,
     sources: [{ id: "root", name: "Root" }, ...(!deleted ? [{ id: "child", name: "Child" }] : [])],
   });
-  const replyTarget = useCommentDraftStore((s) => s.drafts[key]?.replyTarget);
+  const draftReplyTarget = useCommentDraftStore((s) => s.drafts[key]?.replyTarget);
+  const replyTarget = question && !annotations.composer ? undefined : draftReplyTarget;
+  const replyAim = useCommentDraftStore((s) => s.drafts[key]?.replyAim);
+  const replyOnlyAgentIds = useCommentDraftStore((s) => s.drafts[key]?.replyOnlyAgentIds);
+  const routing = routed ? replyDraftRouting({ replyTarget, replyAim, replyOnlyAgentIds }, "root") : undefined;
+  const resolveRouting = routed ? () => {
+    const draft = useCommentDraftStore.getState().drafts[key];
+    const masked = draft && question && !annotations.composer ? { ...draft, replyTarget: undefined } : draft;
+    return { ...replyDraftRouting(masked, "root"), missing: false };
+  } : undefined;
   return <QueryClientProvider client={client}><WorkspaceSlugProvider slug="test"><div ref={annotations.cardRef} {...annotations.captureProps}>
     {annotations.popup}
     <div data-comment-content="root" tabIndex={0}>Root text</div>
     {!deleted && <div data-comment-content="child" tabIndex={0}>Child text</div>}
+    {question && <div data-open-question-id="question"><button type="button">Option A</button></div>}
     {description ? <CommentInput issueId="issue" onSubmit={onSubmit} annotationComposer={annotations.composer}
-      onEditAnnotation={annotations.editAnnotation} /> : <ReplyInput issueId="issue" parentId={replyTarget?.commentId ?? "root"} draftKey={key}
+      onEditAnnotation={annotations.editAnnotation} /> : <ReplyInput issueId="issue" parentId={routing?.parentId ?? replyTarget?.commentId ?? "root"} draftKey={key}
+      routing={routing} resolveRouting={resolveRouting}
       targetMissing={deleted && replyTarget?.commentId === "child"}
-      avatarType="member" avatarId="" onSubmit={onSubmit} annotationComposer={annotations.composer}
+      avatarType="member" avatarId="" onSubmit={onSubmit} annotationComposer={annotations.composer} annotationsHeld={question}
       onEditAnnotation={annotations.editAnnotation} />}
   </div></WorkspaceSlugProvider></QueryClientProvider>;
 }
@@ -293,5 +308,121 @@ describe("annotation draft submission through the real composer", () => {
     await waitFor(() => expect(fallback ? document.execCommand : navigator.clipboard.writeText).toHaveBeenCalledWith(fallback ? "copy" : "https://example.com"));
     expect(input).toBeInTheDocument();
     expect(input).toHaveTextContent("Please inspect this page");
+  });
+});
+
+describe("annotations while the thread has an open question", () => {
+  const annotationsOf = () => useCommentDraftStore.getState().getAnnotations(key);
+  const replyEditor = async () => {
+    fireEvent.click(screen.getByTestId("reply-composer-shell"));
+    return waitFor(() => {
+      const el = document.querySelector<HTMLElement>(".group\\/editor [contenteditable=true]");
+      expect(el).toBeTruthy();
+      return el!;
+    });
+  };
+
+  it("adds to the answer and leaves the reply box empty until the question closes", async () => {
+    const onSubmit = vi.fn<Submit>(async () => "published");
+    const view = renderWithI18n(<Fixture question onSubmit={onSubmit} />);
+    selectText(view.container);
+    fireEvent.click(await screen.findByRole("button", { name: "Add to answer" }));
+    const input = await screen.findByRole("textbox", { name: "Comment" });
+    await act(async () => { (input as HTMLElement & { editor: Editor }).editor.commands.setContent("Please revise"); });
+    await waitFor(() => expect(popup(input).getByRole("button", { name: "Add to answer" })).toBeEnabled());
+    fireEvent.click(popup(input).getByRole("button", { name: "Add to answer" }));
+
+    await waitFor(() => expect(annotationsOf()).toMatchObject([{ note: "Please revise" }]));
+    expect(screen.queryByRole("button", { name: "1 annotation" })).toBeNull();
+
+    // Dismissed, or answered by someone else: the quotes are the reply's again.
+    view.rerender(<Fixture onSubmit={onSubmit} />);
+    expect(await screen.findByRole("button", { name: "1 annotation" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]![0]).toBe("> Child text\n\nPlease revise");
+  });
+
+  it("saves the note being written when the card is used, without losing the click", async () => {
+    const view = renderWithI18n(<Fixture question />);
+    selectText(view.container);
+    fireEvent.click(await screen.findByRole("button", { name: "Add to answer" }));
+    const input = await screen.findByRole("textbox", { name: "Comment" });
+    await act(async () => { (input as HTMLElement & { editor: Editor }).editor.commands.setContent("Half typed"); });
+
+    const option = screen.getByRole("button", { name: "Option A" });
+    fireEvent.pointerDown(option);
+    act(() => option.focus());
+    // Nothing is saved on press, so the card cannot move under the pointer.
+    expect(annotationsOf()).toEqual([]);
+    fireEvent.click(option);
+    expect(annotationsOf()).toMatchObject([{ note: "Half typed" }]);
+    expect(document.activeElement).toBe(option);
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Comment" })).toBeNull());
+  });
+
+  it("sends only its own text from the reply box and keeps the card's annotations", async () => {
+    useCommentDraftStore.getState().addAnnotation(key, { ...saved("one", "Child text"), sourceCommentId: "child" });
+    const onSubmit = vi.fn<Submit>(async () => "published");
+    renderWithI18n(<Fixture question onSubmit={onSubmit} />);
+    expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
+
+    const editor = await replyEditor();
+    await act(async () => { (editor as HTMLElement & { editor: Editor }).editor.commands.setContent("What does this cost?"); });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]![0]).toBe("What does this cost?");
+    await waitFor(() => expect(useCommentDraftStore.getState().getDraft(key)).toBe(""));
+    expect(annotationsOf()).toMatchObject([{ id: "one" }]);
+  });
+
+  it.each([false, true])("does not carry a Reply-action aim to the next reply while the card holds annotations (resend limit: %s)", async (limited) => {
+    const store = useCommentDraftStore.getState();
+    store.addAnnotation(key, { ...saved("one", "Child text"), sourceCommentId: "child" });
+    const aim = { commentId: "child", actorName: "Child" };
+    if (limited) store.restoreReplyRouting(key, aim, ["agent-1"]);
+    else store.setReplyAim(key, aim);
+    const onSubmit = vi.fn<Submit>(async () => "published");
+    renderWithI18n(<Fixture question routed onSubmit={onSubmit} />);
+
+    const editor = await replyEditor();
+    const send = async (text: string) => {
+      await act(async () => { (editor as HTMLElement & { editor: Editor }).editor.commands.setContent(text); });
+      await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+      fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    };
+    await send("To the child");
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]![5]).toMatchObject({ parentId: "child", aimed: true, onlyAgentIds: limited ? ["agent-1"] : undefined });
+    await waitFor(() => expect(useCommentDraftStore.getState().getDraft(key)).toBe(""));
+    expect(useCommentDraftStore.getState().drafts[key]).toMatchObject({ replyAim: undefined, replyOnlyAgentIds: undefined });
+    expect(annotationsOf()).toMatchObject([{ id: "one" }]);
+
+    preview.mockClear();
+    await act(async () => { (editor as HTMLElement & { editor: Editor }).editor.commands.setContent("Plain follow-up"); });
+    await waitFor(() => expect(preview).toHaveBeenLastCalledWith("issue", "Plain follow-up", "root", undefined, "thread_input"));
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(2));
+    expect(onSubmit.mock.calls[1]![5]).toMatchObject({ parentId: "root", replySource: "thread_input", aimed: false, onlyAgentIds: undefined });
+    expect(annotationsOf()).toMatchObject([{ id: "one" }]);
+  });
+
+  it("still sends the quotes as a reply from the popup", async () => {
+    useCommentDraftStore.getState().addAnnotation(key, saved("one"));
+    const onSubmit = vi.fn<Submit>(async () => "published");
+    const view = renderWithI18n(<Fixture question onSubmit={onSubmit} />);
+    selectText(view.container);
+    fireEvent.click(await screen.findByRole("button", { name: "Add to answer" }));
+    const input = await screen.findByRole("textbox", { name: "Comment" });
+    await act(async () => { (input as HTMLElement & { editor: Editor }).editor.commands.setContent("Ask first"); });
+    await waitFor(() => expect(popup(input).getByRole("button", { name: "Send all" })).toBeEnabled());
+    fireEvent.click(popup(input).getByRole("button", { name: "Send all" }));
+
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    expect(onSubmit.mock.calls[0]![0]).toContain("Saved one");
+    expect(onSubmit.mock.calls[0]![0]).toContain("Ask first");
+    await waitFor(() => expect(annotationsOf()).toEqual([]));
   });
 });

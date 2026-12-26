@@ -43,10 +43,6 @@ vi.mock("./feedback", () => ({
   FeedbackModal: () => <div data-testid="mock-feedback" />,
 }));
 
-vi.mock("./limit-recovery-dialog", () => ({
-  LimitRecoveryDialog: () => null,
-}));
-
 vi.mock("../extensions", () => ({
   getProjectFoldersExtension: () => null,
   getSecretScanningExtension: () => null,
