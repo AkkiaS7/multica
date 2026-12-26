@@ -144,7 +144,6 @@ beforeEach(() => {
   useModalStore.setState({
     modal: null,
     data: null,
-    limitRecoveryWorkspaceId: null,
   });
   useSessionPromptStore.setState({
     prompted: false,

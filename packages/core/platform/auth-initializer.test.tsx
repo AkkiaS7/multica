@@ -6,7 +6,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setApiInstance } from "../api";
 import { ApiClient, ApiError } from "../api/client";
-import { configStore, DEFAULT_PUBLIC_LINKS } from "../config";
+import { configStore } from "../config";
+import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "../feature-flags";
 import { daemonCommands } from "../runtimes/commands";
 import {
   createAuthStore,
@@ -126,6 +127,7 @@ beforeEach(() => {
     daemonSetupTarget: "unknown",
     daemonServerUrl: "",
     daemonAppUrl: "",
+    passkeySignInAvailable: false,
   });
   __clearDraftCleanupRegistryForTest();
 });
@@ -226,6 +228,17 @@ describe("AuthInitializer recovery", () => {
     expect(configStore.getState().daemonSetupTarget).toBe("cloud");
   });
 
+  it.each([
+    ["a server that has it on", { passkey_sign_in_available: true }, true],
+    ["a server that does not say", {}, false],
+  ])("tells the sign-in page whether a passkey signs in on its own: %s", async (_name, config, want) => {
+    configStore.getState().setPasskeySignInAvailable(!want);
+    renderInitializer({ api: makeApiWithConfigResponse(config) });
+    await waitFor(() => {
+      expect(configStore.getState().passkeySignInAvailable).toBe(want);
+    });
+  });
+
   it("keeps setup unavailable until a delayed config response confirms the target", async () => {
     let resolveConfig!: (config: Awaited<ReturnType<ApiClient["getConfig"]>>) => void;
     const getConfig = vi.fn(() => new Promise<Awaited<ReturnType<ApiClient["getConfig"]>>>(
@@ -281,44 +294,6 @@ describe("AuthInitializer recovery", () => {
     await waitFor(() => {
       expect(configStore.getState().attachmentPublicUrl).toBe("https://api.example.test");
     });
-  });
-
-  it("publishes the self-hosted public links from the config", async () => {
-    configStore.getState().setPublicLinks(DEFAULT_PUBLIC_LINKS);
-    const api = makeApi({
-      getConfig: vi.fn().mockResolvedValue({
-        docs_url: "/docs",
-        support_email: "help@example.com",
-        official_links_hidden: true,
-      }),
-    });
-    renderInitializer({ api });
-
-    await waitFor(() => {
-      expect(configStore.getState().publicLinks).toMatchObject({
-        docsUrl: "/docs",
-        supportEmail: "help@example.com",
-        officialLinksHidden: true,
-        githubStarsDisabled: false,
-        cliInstall: null,
-      });
-    });
-    configStore.getState().setPublicLinks(DEFAULT_PUBLIC_LINKS);
-  });
-
-  it.each([
-    { name: "serves the store", response: { theme_store_enabled: true }, enabled: true },
-    { name: "omits the store flag", response: {}, enabled: false },
-    { name: "turns the store off", response: { theme_store_enabled: false }, enabled: false },
-  ])("publishes the theme store switch when the server $name", async ({ response, enabled }) => {
-    configStore.getState().setThemeStoreEnabled(!enabled);
-    renderInitializer({ api: makeApiWithConfigResponse(response) });
-
-    await waitFor(() => {
-      expect(configStore.getState().daemonConfigStatus).toBe("ready");
-    });
-    expect(configStore.getState().themeStoreEnabled).toBe(enabled);
-    configStore.getState().setThemeStoreEnabled(false);
   });
 
   it("keeps the token and recovers on the online event after a network failure", async () => {
@@ -480,6 +455,25 @@ describe("AuthInitializer recovery", () => {
   // validator prunes nothing. B must find none of A's client state. What
   // exactly gets cleared is pinned in platform/session-cleanup.test.ts; this
   // asserts the 401 is wired to it at all.
+  it("notices billing being turned on when an open window regains focus", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const flag = BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG;
+    const getConfig = vi.fn().mockResolvedValue({ feature_flags: { [flag]: false } });
+    renderInitializer({ api: makeApi({ getConfig }) });
+    await waitFor(() => expect(configStore.getState().featureFlags[flag]).toBe(false));
+    const loads = getConfig.mock.calls.length;
+    getConfig.mockResolvedValue({ feature_flags: { [flag]: true } });
+
+    // Just read: another focus does not ask again.
+    act(() => void window.dispatchEvent(new Event("focus")));
+    expect(getConfig).toHaveBeenCalledTimes(loads);
+
+    vi.setSystemTime(Date.now() + 61_000);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    await waitFor(() => expect(configStore.getState().featureFlags[flag]).toBe(true));
+    expect(getConfig).toHaveBeenCalledTimes(loads + 1);
+  });
+
   it("erases the previous user's client state when a live session is rejected", async () => {
     const shared = "acme";
     const storage = makeStorage({

@@ -87,6 +87,7 @@ import { copyText } from "@multica/ui/lib/clipboard";
 import { cn } from "@multica/ui/lib/utils";
 import { ActorAvatar } from "../../common/actor-avatar";
 import { AvatarUploadControl } from "../../common/avatar-upload-control";
+import { useSaveOnLeave } from "../../common/use-save-on-leave";
 import { ContentEditor, type ContentEditorRef } from "../../editor/content-editor";
 import { TitleEditor } from "../../editor/title-editor";
 import { ReadonlyContent } from "../../editor/readonly-content";
@@ -123,7 +124,7 @@ export function SquadDetailPage() {
     enabled: !!workspace?.id && !!squadId,
   });
 
-  const { data: members = [], refetch: refetchMembers } = useQuery<SquadMember[]>({
+  const { data: members = [], isLoading: membersLoading, refetch: refetchMembers } = useQuery<SquadMember[]>({
     queryKey: [...workspaceKeys.squads(wsId), squadId, "members"],
     queryFn: () => api.listSquadMembers(squadId),
     enabled: !!workspace?.id && !!squadId,
@@ -186,7 +187,7 @@ export function SquadDetailPage() {
     queryClient.invalidateQueries({ queryKey: workspaceKeys.squadBriefs(wsId, squadId) });
 
   const updateSquadMut = useMutation({
-    mutationFn: (data: { name?: string; description?: string; instructions?: string; avatar_url?: string; leader_id?: string; handoff_mode?: SquadHandoffMode; handoff_round_limit?: number | null; handoff_daily_limit?: number | null }) => api.updateSquad(squadId, data),
+    mutationFn: (data: { name?: string; description?: string; instructions?: string; avatar_url?: string; leader_id?: string; handoff_mode?: SquadHandoffMode }) => api.updateSquad(squadId, data),
     onSuccess: (updated) => {
       queryClient.setQueryData([...workspaceKeys.squads(wsId), squadId], updated);
       refetchSquad();
@@ -465,41 +466,44 @@ export function SquadDetailPage() {
           }
         />
 
-        <SquadMembersSection
-          members={members}
-          memberStatusById={memberStatusById}
-          canManage={canManage && !archived}
-          isLeader={isLeader}
-          isArchived={isArchived}
-          getEntityName={getEntityName}
-          onAddMemberClick={() => setShowAddMember(true)}
-          onSetLeader={(id) => setLeaderMut.mutate(id)}
-          onRemoveMember={(m) => removeMemberMut.mutate(m)}
-          onUpdateRole={async (m, role) => { await updateRoleMut.mutateAsync({ member: m, role }); }}
-          setLeaderPending={setLeaderMut.isPending}
-        />
+        {membersLoading ? (
+          <Skeleton className="h-36 w-full rounded-lg" />
+        ) : (<>
+          <SquadMembersSection
+            members={members}
+            memberStatusById={memberStatusById}
+            canManage={canManage && !archived}
+            isLeader={isLeader}
+            isArchived={isArchived}
+            getEntityName={getEntityName}
+            onAddMemberClick={() => setShowAddMember(true)}
+            onSetLeader={(id) => setLeaderMut.mutate(id)}
+            onRemoveMember={(m) => removeMemberMut.mutate(m)}
+            onUpdateRole={async (m, role) => { await updateRoleMut.mutateAsync({ member: m, role }); }}
+            setLeaderPending={setLeaderMut.isPending}
+          />
 
-        <SquadHandoffSection
-          squad={squad}
-          leaderName={getEntityName("agent", squad.leader_id)}
-          canManage={canManage && !archived}
-          pending={updateSquadMut.isPending}
-          onChange={(mode) => updateSquadMut.mutate({ handoff_mode: mode }, { onSuccess: () => toast.success(t(($) => $.handoff.saved)) })}
-          onLimitsChange={(patch) => updateSquadMut.mutateAsync(patch).then(() => { refreshBriefs(); toast.success(t(($) => $.handoff.limits_saved)); })}
-        />
+          <SquadHandoffSection
+            squad={squad}
+            leaderName={getEntityName("agent", squad.leader_id)}
+            canManage={canManage && !archived}
+            pending={updateSquadMut.isPending}
+            onChange={(mode) => updateSquadMut.mutate({ handoff_mode: mode }, { onSuccess: () => toast.success(t(($) => $.handoff.saved)) })}
+          />
 
-        <SquadInstructionsSection
-          squad={squad}
-          canManage={canManage && !archived}
-          onSave={async (next) => { await updateSquadMut.mutateAsync({ instructions: next }); toast.success(t(($) => $.toasts.instructions_saved)); }}
-        />
+          <SquadInstructionsSection
+            squad={squad}
+            canManage={canManage && !archived}
+            onSave={async (next) => { await updateSquadMut.mutateAsync({ instructions: next }); toast.success(t(($) => $.toasts.instructions_saved)); }}
+          />
 
-        {canManage && <SquadBriefsSection squadId={squad.id} getEntityName={getEntityName} />}
+          {canManage && <SquadBriefsSection squadId={squad.id} getEntityName={getEntityName} />}
 
-        <SquadRecentWorkSection
-          issues={recentWork?.issues}
-          loading={recentWorkPending}
-        />
+          <SquadRecentWorkSection
+            issues={recentWork?.issues}
+            loading={recentWorkPending}
+          />
+        </>)}
       </div>
 
       {showAddMember && (
@@ -849,7 +853,7 @@ function SquadInstructionsSection({
           <p className="text-caption text-muted-foreground">
             {t(($) => $.instructions_tab.description)}
           </p>
-          <div className="rounded-lg border bg-card px-3 py-2.5 transition-colors focus-within:border-input">
+          <div className="rounded-lg border bg-card p-3 transition-colors focus-within:border-input">
             <ContentEditor
               ref={editorRef}
               key={squad.id}
@@ -887,7 +891,7 @@ function SquadInstructionsSection({
           </div>
         </div>
       ) : saved ? (
-        <ObjectSectionCard className="px-3 py-2.5 text-body">
+        <ObjectSectionCard className="p-3 text-body">
           <ReadonlyContent content={saved} />
         </ObjectSectionCard>
       ) : (
@@ -1103,7 +1107,7 @@ function AddMemberDialog({
           <div>
             <Label className="text-caption text-muted-foreground">{t(($) => $.add_member_dialog.label_member)}</Label>
             <Popover open={pickerOpen} onOpenChange={(v) => { setPickerOpen(v); if (!v) setPickerFilter(""); }}>
-              <PopoverTrigger className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background px-3 py-2.5 mt-1 text-left text-body transition-colors hover:bg-muted">
+              <PopoverTrigger className="flex w-full min-w-0 items-center gap-3 rounded-lg border border-border bg-background p-3 mt-1 text-left text-body transition-colors hover:bg-muted">
                 {target ? (
                   <ActorAvatar actorType={target.type} actorId={target.id} size="sm" />
                 ) : (
@@ -1214,6 +1218,8 @@ function RoleEditor({ value, onSave }: { value: string; onSave: (next: string) =
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useSaveOnLeave(() => inputRef.current?.blur());
 
   useEffect(() => { if (!editing) setDraft(value); }, [value, editing]);
 
@@ -1234,6 +1240,7 @@ function RoleEditor({ value, onSave }: { value: string; onSave: (next: string) =
   if (editing) {
     return (
       <Input
+        ref={inputRef}
         autoFocus
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
@@ -1288,6 +1295,8 @@ function SquadDescriptionEditor({
   const [pending, setPending] = useState<string | null>(null);
   const [unsaved, setUnsaved] = useState<string | null>(null);
   const discardRef = useRef(false);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  useSaveOnLeave(() => inputRef.current?.blur());
   const shown = pending ?? value;
   const placeholder = t(($) => $.description_editor.placeholder);
 
@@ -1317,6 +1326,7 @@ function SquadDescriptionEditor({
   if (editing) {
     return (
       <Textarea
+        ref={inputRef}
         autoFocus
         value={draft}
         onChange={(e) => setDraft(e.target.value)}

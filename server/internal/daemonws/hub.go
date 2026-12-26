@@ -258,6 +258,10 @@ type client struct {
 	// published and read once by unregister.
 	heldPrincipal string
 	heldBy        *PrincipalHold
+
+	// capabilitiesSent records that an ack carrying the server capabilities
+	// was queued on this connection. Only the heartbeat worker touches it.
+	capabilitiesSent bool
 }
 
 // PrincipalHold is told when a connection acting for an account opens and
