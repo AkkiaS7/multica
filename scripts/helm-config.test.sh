@@ -33,6 +33,9 @@ default_config="$(
     --show-only templates/configmap.yaml
 )"
 require_rendered_value "$default_config" 'MULTICA_VCS_INTEGRATION_ENABLED: "true"'
+require_rendered_value "$default_config" 'MULTICA_TRUSTED_PROXIES: ""'
+proxy_config="$(helm template multica "$CHART_DIR" --show-only templates/configmap.yaml --set-string backend.config.trustedProxies=192.0.2.0/24)"
+require_rendered_value "$proxy_config" 'MULTICA_TRUSTED_PROXIES: "192.0.2.0/24"'
 require_rendered_value "$default_config" 'MULTICA_CLOUD_URL: ""'
 require_rendered_value "$default_config" 'MULTICA_DATABASE_STARTUP_TIMEOUT: "3m"'
 require_rendered_value "$default_config" 'MULTICA_DATABASE_CONNECT_TIMEOUT: "5s"'

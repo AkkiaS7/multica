@@ -93,6 +93,8 @@ func TestWorkspaceBoundPATStaysInsideItsWorkspace(t *testing.T) {
 		{http.MethodDelete, "/api/tokens/" + boundAID, nil},
 		{http.MethodPatch, "/api/me", map[string]any{"name": "renamed"}},
 		{http.MethodPost, "/api/me/layout-tour/seen", nil},
+		{http.MethodGet, "/api/me/desktop-clients", nil},
+		{http.MethodPost, "/api/me/browser-push", map[string]any{}},
 		{http.MethodGet, "/api/me/two-factor", nil},
 		{http.MethodPost, "/api/me/two-factor/disable", map[string]any{}},
 		{http.MethodPost, "/api/workspaces", map[string]any{"name": "New", "slug": "bound-pat-new-" + uuid.NewString()[:8]}},
