@@ -40,7 +40,7 @@ func TestRouterClosesDaemonConnectionsOnAccountDeletion(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 
-	hub.SendToUser(deleted, realtime.AccountDeletedFrame(deleted))
+	hub.SendToUser(deleted, realtime.AccountEndedFrame(realtime.EventAccountDeleted, deleted))
 
 	if err := conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
 		t.Fatal(err)

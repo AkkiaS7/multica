@@ -63,19 +63,6 @@ func (q *Queries) ListSquadHandoffsBefore(ctx context.Context, arg ListSquadHand
 	return items, nil
 }
 
-const lockWorkspaceSettings = `-- name: LockWorkspaceSettings :one
-SELECT settings FROM workspace WHERE id = $1 FOR NO KEY UPDATE
-`
-
-// Reads the settings a full settings write is about to replace, holding the
-// row (same lock strength as that UPDATE) until the write's transaction ends.
-func (q *Queries) LockWorkspaceSettings(ctx context.Context, id pgtype.UUID) ([]byte, error) {
-	row := q.db.QueryRow(ctx, lockWorkspaceSettings, id)
-	var settings []byte
-	err := row.Scan(&settings)
-	return settings, err
-}
-
 const updateSquadHandoffLimits = `-- name: UpdateSquadHandoffLimits :one
 UPDATE squad SET
     handoff_round_limit = CASE WHEN $1::boolean THEN $2::integer ELSE handoff_round_limit END,
