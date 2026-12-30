@@ -54,6 +54,9 @@ func parseCommentReplySource(w http.ResponseWriter, raw *string, hasParent bool)
 //   - a reply aimed at a member comment in that thread wakes the assignee as
 //     well; previously it woke nobody.
 //
+// An agent assignee the member may not invoke starts nothing and is reported
+// as a refused target, as the other implicit routes report it (MUL-11526).
+//
 // A deleted root or parent keeps only the thread's shape (#8296, #8323): a
 // plain reply under it starts nothing, so such threads are not handled here
 // and keep their existing routing. So are replies aimed at an agent comment
@@ -63,20 +66,20 @@ func parseCommentReplySource(w http.ResponseWriter, raw *string, hasParent bool)
 // A reply directly under an open agent question card is not handled here
 // either: it continues the asking agent through the thread-parent route, as
 // upstream routes replies under open questions (MUL-11773).
-func (h *Handler) routeAgentThreadReplyToAssignee(ctx context.Context, issue db.Issue, parent *db.Comment, actorID string, opts commentTriggerComputeOptions) ([]commentAgentTrigger, bool) {
+func (h *Handler) routeAgentThreadReplyToAssignee(ctx context.Context, issue db.Issue, parent *db.Comment, actorID string, opts commentTriggerComputeOptions) ([]commentAgentTrigger, []commentMentionTarget, bool) {
 	if parent == nil || !parent.ID.Valid {
-		return nil, false
+		return nil, nil, false
 	}
 	if parent.DeletedAt.Valid {
-		return nil, false
+		return nil, nil, false
 	}
 	if isOpenAgentQuestion(parent) {
-		return nil, false
+		return nil, nil, false
 	}
 	threadInput := opts.ReplySource == commentReplySourceThreadInput
 	repliesToMember := parent.AuthorType == "member"
 	if !threadInput && !repliesToMember {
-		return nil, false
+		return nil, nil, false
 	}
 	// A parent without its own parent is the root; skip the lookup.
 	root := *parent
@@ -87,7 +90,7 @@ func (h *Handler) routeAgentThreadReplyToAssignee(ctx context.Context, issue db.
 			WorkspaceID: issue.WorkspaceID,
 		})
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, false
+			return nil, nil, false
 		}
 		if err != nil {
 			// Fail closed: without the root it is unknown whether this rule
@@ -95,21 +98,25 @@ func (h *Handler) routeAgentThreadReplyToAssignee(ctx context.Context, issue db.
 			// author instead of the assignee. Starting nobody is the safe
 			// outcome; a durable replay sees the read error and retries.
 			slog.Warn("resolve thread root for reply routing failed", "issue_id", uuidToString(issue.ID), "parent_id", uuidToString(parent.ID), "error", err)
-			return nil, true
+			return nil, nil, true
 		}
 	}
 	if !root.ID.Valid || root.AuthorType != "agent" || root.DeletedAt.Valid {
-		return nil, false
+		return nil, nil, false
 	}
 	if !issue.AssigneeType.Valid || !issue.AssigneeID.Valid {
 		// No owner: a thread-input reply still reaches the agent it sits under;
 		// a reply to a member comment keeps waking nobody.
-		return nil, repliesToMember
+		return nil, nil, repliesToMember
 	}
-	if trigger, ok := h.routeAssigneeFallback(ctx, issue, "member", actorID, opts); ok {
-		return []commentAgentTrigger{trigger}, true
+	trigger, ok, refused := h.routeAssigneeFallback(ctx, issue, "member", actorID, opts)
+	if refused {
+		return nil, h.implicitRefusalTargets(ctx, issue, issue.AssigneeID, commentTriggerSourceIssueAssignee, actorID), true
 	}
-	return nil, true
+	if ok {
+		return []commentAgentTrigger{trigger}, nil, true
+	}
+	return nil, nil, true
 }
 
 // isOpenAgentQuestion reports an agent question card that is still waiting

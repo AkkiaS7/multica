@@ -113,7 +113,7 @@ func TestLegacyRelayClosesRemoteDaemonOnlyConnectionOnAccountDeletion(t *testing
 
 	// What the account:deleted listener does on the node that committed the
 	// deletion.
-	publisher.relay.SendToUser(deleted, realtime.AccountDeletedFrame(deleted))
+	publisher.relay.SendToUser(deleted, realtime.AccountEndedFrame(realtime.EventAccountDeleted, deleted))
 
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
@@ -261,7 +261,7 @@ func TestLegacyRelayHandOverKeepsDaemonAccountConsumed(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	publisher.relay.SendToUser(account, realtime.AccountDeletedFrame(account))
+	publisher.relay.SendToUser(account, realtime.AccountEndedFrame(realtime.EventAccountDeleted, account))
 	expectDaemonClosed(t, prev, "after hand-overs")
 }
 
@@ -283,7 +283,7 @@ func TestLegacyRelayDeletionBeforeConsumerReadyClosesDaemon(t *testing.T) {
 
 	// Published before the remote node consumes the account's stream, so the
 	// notice itself never reaches the remote node.
-	publisher.relay.SendToUser(account, realtime.AccountDeletedFrame(account))
+	publisher.relay.SendToUser(account, realtime.AccountEndedFrame(realtime.EventAccountDeleted, account))
 
 	var deleted atomic.Bool
 	registrationChecked := make(chan struct{})
@@ -353,10 +353,10 @@ func TestLegacyRelayDeletionDuringConnectSetUpClosesDaemon(t *testing.T) {
 	prevStates := auth.ActiveAccountStates()
 	var deletedMu sync.Mutex
 	deleted := map[string]bool{}
-	auth.SetAccountStates(auth.NewAccountStates(rdb, func(_ context.Context, userID string) (bool, error) {
+	auth.SetAccountStates(auth.NewAccountStates(rdb, func(_ context.Context, userID string) (auth.AccountState, error) {
 		deletedMu.Lock()
 		defer deletedMu.Unlock()
-		return deleted[userID], nil
+		return auth.AccountStateOf(deleted[userID], false), nil
 	}))
 	t.Cleanup(func() { auth.SetAccountStates(prevStates) })
 	publisher, remote := startLegacyRelayPair(t, rdb)
@@ -368,8 +368,8 @@ func TestLegacyRelayDeletionDuringConnectSetUpClosesDaemon(t *testing.T) {
 		deletedMu.Lock()
 		deleted[account] = true
 		deletedMu.Unlock()
-		auth.ActiveAccountStates().MarkDeleted(context.Background(), account)
-		publisher.relay.SendToUser(account, realtime.AccountDeletedFrame(account))
+		auth.ActiveAccountStates().Set(context.Background(), account, auth.AccountDeleted)
+		publisher.relay.SendToUser(account, realtime.AccountEndedFrame(realtime.EventAccountDeleted, account))
 		expectDaemonClosed(t, conn, "deletion during set-up")
 	}
 }

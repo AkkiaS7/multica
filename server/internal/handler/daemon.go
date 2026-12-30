@@ -1968,7 +1968,10 @@ func (h *Handler) HandleDaemonWSHeartbeat(ctx context.Context, identity daemonws
 	}
 	// The connection keeps the identity it authenticated with, while the
 	// account's memberships outlive its deletion until the cleanup job runs,
-	// so the membership re-check below cannot catch a deleted account.
+	// so the membership re-check below cannot catch a deleted account. A
+	// deleted account's connection is closed; a suspended one gets no
+	// acknowledgement, so the daemon falls back to HTTP, where its credential
+	// is refused.
 	if err := checkDaemonConnectionAccount(ctx, identity); err != nil {
 		return nil, err
 	}
@@ -2022,42 +2025,51 @@ func (h *Handler) HandleDaemonWSHeartbeat(ctx context.Context, identity daemonws
 	return ack, err
 }
 
-// checkDaemonConnectionAccount refuses a daemon WebSocket connection whose
-// account has been deleted. Deletion revokes the credential the connection
-// authenticated with, but not the open connection itself; this returns
-// daemonws.ErrConnectionRevoked so the hub closes it. Any other error means
-// the account state is unknown and the frame must be refused.
+// checkDaemonConnectionAccount refuses a daemon WebSocket frame whose
+// account has been deleted or suspended, the check the HTTP auth middleware
+// runs on every request. Deletion revokes the credential the connection
+// authenticated with, but not the open connection itself; for a deleted
+// account this returns daemonws.ErrConnectionRevoked (wrapping
+// auth.ErrAccountDeleted) so the hub closes it. A suspended account gets
+// auth.ErrAccountSuspended and the connection stays, as suspension can be
+// undone. Any other error means the account state is unknown and the frame
+// must be refused.
 func checkDaemonConnectionAccount(ctx context.Context, identity daemonws.ClientIdentity) error {
-	principal := identity.PrincipalUserID()
+	principal := daemonConnectionPrincipal(identity)
 	if principal == "" {
 		return nil
 	}
-	err := auth.CheckAccountNotDeleted(ctx, principal)
-	if errors.Is(err, auth.ErrAccountDeleted) {
+	err := auth.CheckAccountState(ctx, principal)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, auth.ErrAccountDeleted):
 		slog.Info("daemon websocket: deleted account rejected",
 			"user_id", principal, "daemon_id", identity.DaemonID)
 		return fmt.Errorf("%w: %w", daemonws.ErrConnectionRevoked, err)
-	}
-	if err != nil {
+	case errors.Is(err, auth.ErrAccountSuspended):
+		return err
+	default:
 		return fmt.Errorf("check account state: %w", err)
 	}
-	return nil
 }
 
 // daemonWSMembershipRecheckInterval is how often a WebSocket heartbeat
 // re-confirms that the connection's principal is still a workspace member.
 const daemonWSMembershipRecheckInterval = time.Minute
 
-// daemonConnectionPrincipalIsMember reports whether the human a daemon
-// connection acts for is still a non-guest member of workspaceID: the user
-// behind a user credential, or the owner an mdt_ token is bound to. A
+// daemonConnectionPrincipal is the human a daemon connection acts for: the
+// user behind a user credential, or the owner an mdt_ token is bound to. A
 // Qoder-managed connection has no such human; its credential is governed by
 // its cloud_agent_connection instead.
+func daemonConnectionPrincipal(identity daemonws.ClientIdentity) string {
+	return identity.PrincipalUserID()
+}
+
+// daemonConnectionPrincipalIsMember reports whether that human is still a
+// non-guest member of workspaceID.
 func (h *Handler) daemonConnectionPrincipalIsMember(ctx context.Context, identity daemonws.ClientIdentity, workspaceID string) (bool, error) {
-	principal := identity.UserID
-	if identity.DaemonID != "" {
-		principal = identity.DaemonTokenOwnerID
-	}
+	principal := daemonConnectionPrincipal(identity)
 	if principal == "" {
 		return true, nil
 	}
@@ -3578,12 +3590,14 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 		originatorID := uuidToString(task.OriginatorUserID)
 		if err := auth.CheckAccountAccess(r.Context(), originatorID, ""); err != nil {
 			switch {
-			case errors.Is(err, auth.ErrTemporarilyDisabledUser):
-				return resp, nil, nil, 0, 0, h.failClaimedTaskBeforeLaunch(r.Context(), task, auth.TemporarilyDisabledUserError, taskfailure.ReasonInvalidTaskIdentity, "account_disabled", http.StatusConflict, auth.TemporarilyDisabledUserError)
+			case errors.Is(err, auth.ErrAccountSuspended):
+				return resp, nil, nil, 0, 0, h.failClaimedTaskBeforeLaunch(r.Context(), task, auth.AccountSuspendedError, taskfailure.ReasonInvalidTaskIdentity, "account_disabled", http.StatusConflict, auth.AccountSuspendedError)
+			case errors.Is(err, auth.ErrAccountDeleted):
+				return resp, nil, nil, 0, 0, h.failClaimedTaskBeforeLaunch(r.Context(), task, auth.AccountDeletedError, taskfailure.ReasonInvalidTaskIdentity, auth.AccountDeletedCode, http.StatusConflict, auth.AccountDeletedError)
 			case errors.Is(err, auth.ErrAccessNotAllowed):
 				return resp, nil, nil, 0, 0, h.failClaimedTaskBeforeLaunch(r.Context(), task, auth.AccessNotAllowedError, taskfailure.ReasonInvalidTaskIdentity, auth.AccessNotAllowedCode, http.StatusConflict, auth.AccessNotAllowedError)
 			default:
-				return resp, nil, nil, 0, 0, h.rejectClaimSourceLoad(r.Context(), task, err, "access_allowlist", originatorID)
+				return resp, nil, nil, 0, 0, h.rejectClaimSourceLoad(r.Context(), task, err, "account_access", originatorID)
 			}
 		}
 	}
@@ -4798,11 +4812,11 @@ func (h *Handler) buildClaimedTaskResponse(r *http.Request, task *db.AgentTaskQu
 			}
 		}
 		resp.ChatMessage = strings.Join(parts, "\n\n")
-		// Project main chat continuity (MUL-11612, MUL-11913):
-		//  - Fresh provider session (idle rollover, manual compact, overflow
-		//    recovery, Lead swap, or isolated check-in): prepend rolling
-		//    summary + recent verbatim messages so the turn starts clean with
-		//    zero amnesia.
+		// Project main chat continuity (MUL-11612, MUL-11913, MUL-12506):
+		//  - Fresh provider session (overflow / resume-unsafe recovery, manual
+		//    compact, Lead swap, or isolated check-in): prepend persisted
+		//    fallback summary (when present) + thick recent verbatim messages
+		//    without blocking the claim path on any assist LLM call.
 		//  - Warm resumed main session: prepend any visible briefs posted by
 		//    isolated Project check-ins since the Lead's last main turn.
 		var handoff string

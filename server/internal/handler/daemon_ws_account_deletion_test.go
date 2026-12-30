@@ -125,8 +125,8 @@ func TestDaemonWSRefusesDeletedAccountBeforeCleanup(t *testing.T) {
 // own credential, not by an account state.
 func TestCheckDaemonConnectionAccountSkipsQoderManaged(t *testing.T) {
 	prev := auth.ActiveAccountStates()
-	auth.SetAccountStates(auth.NewAccountStates(nil, func(context.Context, string) (bool, error) {
-		return true, nil
+	auth.SetAccountStates(auth.NewAccountStates(nil, func(context.Context, string) (auth.AccountState, error) {
+		return auth.AccountDeleted, nil
 	}))
 	t.Cleanup(func() { auth.SetAccountStates(prev) })
 
@@ -146,13 +146,28 @@ func TestDaemonRPCRefusesClaimWhenAccountStateUnknown(t *testing.T) {
 		t.Skip("database not available")
 	}
 	prev := auth.ActiveAccountStates()
-	auth.SetAccountStates(auth.NewAccountStates(nil, func(context.Context, string) (bool, error) {
-		return false, errors.New("database unavailable")
+	auth.SetAccountStates(auth.NewAccountStates(nil, func(context.Context, string) (auth.AccountState, error) {
+		return "", errors.New("database unavailable")
 	}))
 	t.Cleanup(func() { auth.SetAccountStates(prev) })
 
 	status, _, err := testHandler.DaemonRPCHandler(context.Background(), daemonws.ClientIdentity{UserID: uuid.NewString()}, "tasks.claim", nil)
 	if status != http.StatusServiceUnavailable || err == nil || errors.Is(err, daemonws.ErrConnectionRevoked) {
 		t.Fatalf("status=%d err=%v, want 503 without revoking the connection", status, err)
+	}
+}
+
+// A suspended account's frames are refused, but its connection stays open:
+// only deletion closes daemon connections, as suspension can be undone.
+func TestCheckDaemonConnectionAccountSuspendedKeepsConnection(t *testing.T) {
+	prev := auth.ActiveAccountStates()
+	auth.SetAccountStates(auth.NewAccountStates(nil, func(context.Context, string) (auth.AccountState, error) {
+		return auth.AccountSuspended, nil
+	}))
+	t.Cleanup(func() { auth.SetAccountStates(prev) })
+
+	err := checkDaemonConnectionAccount(context.Background(), daemonws.ClientIdentity{UserID: uuid.NewString()})
+	if !errors.Is(err, auth.ErrAccountSuspended) || errors.Is(err, daemonws.ErrConnectionRevoked) {
+		t.Fatalf("suspended user connection: %v, want ErrAccountSuspended without revoking", err)
 	}
 }

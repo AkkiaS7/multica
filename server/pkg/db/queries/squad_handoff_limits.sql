@@ -34,8 +34,3 @@ UPDATE workspace SET
 WHERE id = @id
   AND (settings IS NULL OR jsonb_typeof(settings) IN ('object', 'null'))
 RETURNING *;
-
--- name: LockWorkspaceSettings :one
--- Reads the settings a full settings write is about to replace, holding the
--- row (same lock strength as that UPDATE) until the write's transaction ends.
-SELECT settings FROM workspace WHERE id = @id FOR NO KEY UPDATE;
