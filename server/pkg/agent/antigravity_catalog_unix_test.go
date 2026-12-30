@@ -39,6 +39,8 @@ if [ "$1" = models ]; then
   exit 0
 fi
 echo run >> "$0.calls"
+# Consume the prompt before exiting so the writer can finish.
+cat >/dev/null
 `+onRun+"\n"))
 	cfg := Config{ExecutablePath: path, Logger: quietAntigravityLogger()}
 	backend, err := New("antigravity", cfg)
