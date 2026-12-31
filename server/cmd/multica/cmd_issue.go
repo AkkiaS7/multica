@@ -663,10 +663,11 @@ var validIssueFields = []string{
 
 // validIssueListFields are the --fields values `issue list` accepts:
 // validIssueFields without description, which the list does not return
-// (`issue get` does).
-var validIssueListFields = slices.DeleteFunc(slices.Clone(validIssueFields), func(f string) bool {
+// (`issue get` does), plus origin, which the list and detail reads fill but
+// search does not.
+var validIssueListFields = append(slices.DeleteFunc(slices.Clone(validIssueFields), func(f string) bool {
 	return f == "description"
-})
+}), "origin")
 
 // validIssueDetailFields are the top-level keys `multica issue get --fields`
 // accepts: the issue-list fields plus the detail-only sections GetIssue can
@@ -675,6 +676,7 @@ var validIssueListFields = slices.DeleteFunc(slices.Clone(validIssueFields), fun
 var validIssueDetailFields = append(append([]string{}, validIssueFields...),
 	"description_revision", "blocking", "reactions", "attachments",
 	"source_context", "autopilot_origin", "pinned_comments", "sub_issue_layout",
+	"origin",
 )
 
 // validIssueSearchFields are the --fields values `issue search` accepts: the
@@ -1563,7 +1565,7 @@ func runIssueGet(cmd *cobra.Command, args []string) error {
 		if dueDate != "" && len(dueDate) >= 10 {
 			dueDate = dueDate[:10]
 		}
-		headers := []string{"KEY", "TITLE", "STATUS", "PRIORITY", "ASSIGNEE", "START DATE", "DUE DATE", "DESCRIPTION"}
+		headers := []string{"KEY", "TITLE", "STATUS", "PRIORITY", "ASSIGNEE", "START DATE", "DUE DATE", "ORIGIN", "DESCRIPTION"}
 		rows := [][]string{{
 			issueDisplayKey(issue),
 			strVal(issue, "title"),
@@ -1572,6 +1574,7 @@ func runIssueGet(cmd *cobra.Command, args []string) error {
 			assignee,
 			startDate,
 			dueDate,
+			issueOriginChannel(issue),
 			strVal(issue, "description"),
 		}}
 		cli.PrintTable(os.Stdout, headers, rows)
@@ -1627,6 +1630,17 @@ func loadPinnedComments(ctx context.Context, client *cli.APIClient, issueID stri
 		pinned = []any{}
 	}
 	return pinned, true
+}
+
+// issueOriginChannel is the creation channel of an issue response
+// (origin.channel), or "" for a server that does not report it.
+func issueOriginChannel(issue map[string]any) string {
+	origin, _ := issue["origin"].(map[string]any)
+	if origin == nil {
+		return ""
+	}
+	channel, _ := origin["channel"].(string)
+	return channel
 }
 
 // childStage extracts the integer stage from a child issue response map.

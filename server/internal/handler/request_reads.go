@@ -130,6 +130,8 @@ type issueDetailReads struct {
 	attachmentsErr    error
 	subIssueLayout    db.GetSubIssueLayoutRow
 	subIssueLayoutErr error
+	originFacts       []db.ListIssueOriginFactsRow
+	originFactsErr    error
 }
 
 // readIssueDetail sends the issue detail's independent reads in one round
@@ -181,6 +183,14 @@ func (h *Handler) readIssueDetail(ctx context.Context, issue db.Issue, hidden pr
 			return q.GetSubIssueLayout(ctx, db.GetSubIssueLayoutParams{WorkspaceID: issue.WorkspaceID, ParentIssueID: issue.ID, HiddenProjectIds: hidden.Param()})
 		})
 	}
+	// Only an issue with an origin_type has facts to read; one without is
+	// answered from its creator alone. Queued last so a failure here cannot
+	// end the batch before the other reads.
+	if needs.Origin && issue.OriginType.Valid {
+		queueRead(b, &d.originFacts, &d.originFactsErr, func(ctx context.Context, q *db.Queries) ([]db.ListIssueOriginFactsRow, error) {
+			return q.ListIssueOriginFacts(ctx, db.ListIssueOriginFactsParams{WorkspaceID: issue.WorkspaceID, IssueIds: ids})
+		})
+	}
 	b.send(ctx)
 	requestReadsFrom(ctx).blockers().set(issueKey{issue.WorkspaceID, issue.ID}, blockers)
 	return d
@@ -195,10 +205,11 @@ type issueDetailReadNeeds struct {
 	Dependents    bool
 	Labels        bool
 	Attachments   bool
+	Origin        bool
 	// SubIssueLayout is opt-in: only the issue page lays out from it.
 	SubIssueLayout bool
 }
 
 func allIssueDetailReadNeeds() issueDetailReadNeeds {
-	return issueDetailReadNeeds{SourceContext: true, Reactions: true, Dependents: true, Labels: true, Attachments: true}
+	return issueDetailReadNeeds{SourceContext: true, Reactions: true, Dependents: true, Labels: true, Attachments: true, Origin: true}
 }

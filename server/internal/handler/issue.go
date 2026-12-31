@@ -134,6 +134,9 @@ type IssueResponse struct {
 	// AutopilotOrigin is detail-only. List, board, search, and children
 	// responses omit it; GetIssue populates it when origin_type = 'autopilot'.
 	AutopilotOrigin *autopilotOriginResponse `json:"autopilot_origin,omitempty"`
+	// Origin says how the issue was created (issue_origin.go). Filled by the
+	// detail and list reads; other renderings omit it.
+	Origin *IssueOriginResponse `json:"origin,omitempty"`
 	// RunOutcome is set only on the response to the caller's own update
 	// (#10845); see IssueRunOutcome.
 	RunOutcome *IssueRunOutcome `json:"run_outcome,omitempty"`
@@ -2084,6 +2087,14 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 		ids[i] = issue.ID
 	}
 	labelsMap := h.labelsByIssue(ctx, wsUUID, ids)
+	originKeys := make([]issueOriginKey, len(issues))
+	for i, issue := range issues {
+		originKeys[i] = issueOriginKey{ID: issue.ID, CreatorType: issue.CreatorType}
+	}
+	var origins map[string]*IssueOriginResponse
+	if len(fields) == 0 || slices.Contains(fields, "origin") {
+		origins = h.issueOrigins(ctx, wsUUID, hidden, originKeys)
+	}
 	resp := make([]IssueResponse, len(issues))
 	for i, issue := range issues {
 		resp[i] = issueListRowToResponse(issue, prefix)
@@ -2092,6 +2103,7 @@ LIMIT %s OFFSET %s`, whereSql, orderBy, limitRef, offsetRef)
 			labels = []LabelResponse{}
 		}
 		resp[i].Labels = &labels
+		resp[i].Origin = origins[resp[i].ID]
 	}
 	h.fillStatusCategories(ctx, wsUUID, hidden, resp)
 
@@ -2817,6 +2829,7 @@ func (h *Handler) GetIssue(w http.ResponseWriter, r *http.Request) {
 			Dependents:    slices.Contains(fields, "blocking"),
 			Labels:        slices.Contains(fields, "labels"),
 			Attachments:   slices.Contains(fields, "attachments"),
+			Origin:        slices.Contains(fields, "origin"),
 		}
 	}
 	includes := strings.Split(r.URL.Query().Get("include"), ",")
@@ -2945,6 +2958,17 @@ func (h *Handler) issueDetailResponse(r *http.Request, issue db.Issue, hidden pr
 	}
 
 	resp.AutopilotOrigin = h.issueAutopilotOriginDetail(r.Context(), issue, hidden)
+	if needs.Origin {
+		if isQueryCancellation(r, detail.originFactsErr) {
+			return IssueResponse{}, detail.originFactsErr
+		}
+		if detail.originFactsErr != nil {
+			// Leave the key out rather than report a channel that was not read.
+			slog.Warn("load issue origin failed", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID), "error", detail.originFactsErr)...)
+		} else {
+			resp.Origin = issueOriginsFromFacts(detail.originFacts, []issueOriginKey{{ID: issue.ID, CreatorType: issue.CreatorType}}, hidden)[resp.ID]
+		}
+	}
 	return resp, nil
 }
 

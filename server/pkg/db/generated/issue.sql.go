@@ -1755,6 +1755,86 @@ func (q *Queries) ListIssueGCStatuses(ctx context.Context, arg ListIssueGCStatus
 	return items, nil
 }
 
+const listIssueOriginFacts = `-- name: ListIssueOriginFacts :many
+SELECT i.id AS issue_id,
+       i.origin_type,
+       t.id AS task_id,
+       t.issue_id AS task_issue_id,
+       t.chat_session_id AS task_chat_session_id,
+       t.autopilot_run_id AS task_autopilot_run_id,
+       cs.id AS session_id,
+       cs.project_id AS session_project_id,
+       COALESCE(cs.is_project_main, FALSE)::bool AS session_is_project_main,
+       COALESCE(cs.is_project_channel, FALSE)::bool AS session_is_project_channel
+FROM issue i
+LEFT JOIN agent_task_queue t
+  ON i.origin_type IN ('agent_create', 'quick_create')
+ AND i.creator_type = 'agent'
+ AND t.id = i.origin_id
+ AND t.agent_id = i.creator_id
+LEFT JOIN chat_session cs
+  ON cs.id = t.chat_session_id
+ AND cs.workspace_id = i.workspace_id
+WHERE i.workspace_id = $1::uuid
+  AND i.id = ANY($2::uuid[])
+  AND i.origin_type IS NOT NULL
+`
+
+type ListIssueOriginFactsParams struct {
+	WorkspaceID pgtype.UUID   `json:"workspace_id"`
+	IssueIds    []pgtype.UUID `json:"issue_ids"`
+}
+
+type ListIssueOriginFactsRow struct {
+	IssueID                 pgtype.UUID `json:"issue_id"`
+	OriginType              pgtype.Text `json:"origin_type"`
+	TaskID                  pgtype.UUID `json:"task_id"`
+	TaskIssueID             pgtype.UUID `json:"task_issue_id"`
+	TaskChatSessionID       pgtype.UUID `json:"task_chat_session_id"`
+	TaskAutopilotRunID      pgtype.UUID `json:"task_autopilot_run_id"`
+	SessionID               pgtype.UUID `json:"session_id"`
+	SessionProjectID        pgtype.UUID `json:"session_project_id"`
+	SessionIsProjectMain    bool        `json:"session_is_project_main"`
+	SessionIsProjectChannel bool        `json:"session_is_project_channel"`
+}
+
+// Bulk read of the facts an issue's creation channel is derived from
+// (handler/issue_origin.go). An agent-created issue's origin_id is the creating
+// task; that task names the chat session or issue run it belonged to. The task
+// is matched to the creating agent and the session to the issue's workspace, so
+// a stale or foreign id resolves to nothing rather than to another tenant's row.
+// Issues without an origin are not returned.
+func (q *Queries) ListIssueOriginFacts(ctx context.Context, arg ListIssueOriginFactsParams) ([]ListIssueOriginFactsRow, error) {
+	rows, err := q.db.Query(ctx, listIssueOriginFacts, arg.WorkspaceID, arg.IssueIds)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListIssueOriginFactsRow{}
+	for rows.Next() {
+		var i ListIssueOriginFactsRow
+		if err := rows.Scan(
+			&i.IssueID,
+			&i.OriginType,
+			&i.TaskID,
+			&i.TaskIssueID,
+			&i.TaskChatSessionID,
+			&i.TaskAutopilotRunID,
+			&i.SessionID,
+			&i.SessionProjectID,
+			&i.SessionIsProjectMain,
+			&i.SessionIsProjectChannel,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listIssueRefsInWorkspace = `-- name: ListIssueRefsInWorkspace :many
 SELECT id, number, title, status, project_id FROM issue
 WHERE workspace_id = $1

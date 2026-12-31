@@ -7753,3 +7753,47 @@ func TestRunIssueCommentAddRefusesOverLimitContentLocally(t *testing.T) {
 		t.Fatalf("err = %v, want a local refusal pointing to --attachment", err)
 	}
 }
+
+// TestIssueOriginFieldsAndTable guards that origin is a --fields value where
+// the server fills it (issue list and issue get) and nowhere else, and that
+// the issue get table shows its channel.
+func TestIssueOriginFieldsAndTable(t *testing.T) {
+	for name, valid := range map[string][]string{"list": validIssueListFields, "get": validIssueDetailFields} {
+		cmd := &cobra.Command{Use: "x"}
+		cmd.Flags().String("fields", "", "")
+		_ = cmd.Flags().Set("fields", "id,origin")
+		got, err := parseIssueFieldsFlag(cmd, valid)
+		if err != nil || !slices.Equal(got, []string{"id", "origin"}) {
+			t.Fatalf("%s --fields id,origin = %v, %v", name, got, err)
+		}
+	}
+	if slices.Contains(validIssueSearchFields, "origin") || slices.Contains(validIssueFields, "origin") {
+		t.Fatal("origin must not be offered where the server does not fill it (issue search)")
+	}
+
+	if got := issueOriginChannel(map[string]any{"id": "issue-1"}); got != "" {
+		t.Fatalf("channel without origin = %q", got)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/issues/MUL-1" {
+			http.NotFound(w, r)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{
+			"id": "issue-1", "identifier": "MUL-1", "title": "t", "status": "todo", "priority": "none",
+			"origin": map[string]any{"type": "agent_create", "channel": "project_chat"},
+		})
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MULTICA_SERVER_URL", srv.URL)
+	t.Setenv("MULTICA_WORKSPACE_ID", "ws-1")
+	t.Setenv("MULTICA_TOKEN", "test-token")
+	out, err := captureStdout(t, func() error { return runIssueGet(newIssueGetTestCmd("table", false), []string{"MUL-1"}) })
+	if err != nil {
+		t.Fatalf("runIssueGet: %v", err)
+	}
+	if !strings.Contains(out, "ORIGIN") || !strings.Contains(out, "project_chat") {
+		t.Fatalf("table output lacks the origin channel:\n%s", out)
+	}
+}
