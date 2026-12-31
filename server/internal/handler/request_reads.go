@@ -195,10 +195,12 @@ type issueDetailReadNeeds struct {
 	Dependents    bool
 	Labels        bool
 	Attachments   bool
+	// Origin is served by issueDetailResponse itself, not readIssueDetail.
+	Origin bool
 	// SubIssueLayout is opt-in: only the issue page lays out from it.
 	SubIssueLayout bool
 }
 
 func allIssueDetailReadNeeds() issueDetailReadNeeds {
-	return issueDetailReadNeeds{SourceContext: true, Reactions: true, Dependents: true, Labels: true, Attachments: true}
+	return issueDetailReadNeeds{SourceContext: true, Reactions: true, Dependents: true, Labels: true, Attachments: true, Origin: true}
 }

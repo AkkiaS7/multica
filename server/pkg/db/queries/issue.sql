@@ -901,3 +901,33 @@ WHERE workspace_id = sqlc.arg(workspace_id)::uuid
        OR NOT (COALESCE(project_id, '00000000-0000-0000-0000-000000000000'::uuid) = ANY(sqlc.narg('hidden_project_ids')::uuid[])))
 ORDER BY number ASC
 LIMIT sqlc.arg(row_limit)::int;
+
+-- name: ListIssueOriginFacts :many
+-- Bulk read of the facts an issue's creation channel is derived from
+-- (handler/issue_origin.go). An agent-created issue's origin_id is the creating
+-- task; that task names the chat session or issue run it belonged to. The task
+-- is matched to the creating agent and the session to the issue's workspace, so
+-- a stale or foreign id resolves to nothing rather than to another tenant's row.
+-- Issues without an origin are not returned.
+SELECT i.id AS issue_id,
+       i.origin_type,
+       t.id AS task_id,
+       t.issue_id AS task_issue_id,
+       t.chat_session_id AS task_chat_session_id,
+       t.autopilot_run_id AS task_autopilot_run_id,
+       cs.id AS session_id,
+       cs.project_id AS session_project_id,
+       COALESCE(cs.is_project_main, FALSE)::bool AS session_is_project_main,
+       COALESCE(cs.is_project_channel, FALSE)::bool AS session_is_project_channel
+FROM issue i
+LEFT JOIN agent_task_queue t
+  ON i.origin_type IN ('agent_create', 'quick_create')
+ AND i.creator_type = 'agent'
+ AND t.id = i.origin_id
+ AND t.agent_id = i.creator_id
+LEFT JOIN chat_session cs
+  ON cs.id = t.chat_session_id
+ AND cs.workspace_id = i.workspace_id
+WHERE i.workspace_id = sqlc.arg('workspace_id')::uuid
+  AND i.id = ANY(sqlc.arg('issue_ids')::uuid[])
+  AND i.origin_type IS NOT NULL;
