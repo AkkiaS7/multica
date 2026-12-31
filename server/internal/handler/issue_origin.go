@@ -86,6 +86,12 @@ func (h *Handler) issueOrigins(ctx context.Context, wsID pgtype.UUID, hidden pro
 		slog.Warn("ListIssueOriginFacts failed", "workspace_id", uuidToString(wsID), "error", err)
 		return nil
 	}
+	return issueOriginsFromFacts(rows, keys, hidden)
+}
+
+// issueOriginsFromFacts is issueOrigins for facts already read. Every key with
+// an origin_type must have its row in rows.
+func issueOriginsFromFacts(rows []db.ListIssueOriginFactsRow, keys []issueOriginKey, hidden projectaccess.Hidden) map[string]*IssueOriginResponse {
 	facts := make(map[string]db.ListIssueOriginFactsRow, len(rows))
 	for _, r := range rows {
 		facts[uuidToString(r.IssueID)] = r
@@ -134,6 +140,11 @@ func fillAgentCreateOrigin(origin *IssueOriginResponse, row db.ListIssueOriginFa
 	switch {
 	case !row.TaskID.Valid:
 		// The creating task cannot be resolved: unknown.
+	case row.TaskAutopilotRunID.Valid:
+		// Checked before the chat: an autopilot can run as a turn of a
+		// project's lead chat, and that task names both. It is automation,
+		// not someone talking in the chat, so no session is reported.
+		origin.Channel = issueOriginAutopilot
 	case row.TaskChatSessionID.Valid:
 		if !row.SessionID.Valid {
 			// The chat was deleted; what kind it was is gone with it.
@@ -157,7 +168,5 @@ func fillAgentCreateOrigin(origin *IssueOriginResponse, row db.ListIssueOriginFa
 		}
 	case row.TaskIssueID.Valid:
 		origin.Channel = issueOriginIssueRun
-	case row.TaskAutopilotRunID.Valid:
-		origin.Channel = issueOriginAutopilot
 	}
 }

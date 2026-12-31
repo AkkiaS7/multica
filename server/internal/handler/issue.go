@@ -2958,11 +2958,16 @@ func (h *Handler) issueDetailResponse(r *http.Request, issue db.Issue, hidden pr
 	}
 
 	resp.AutopilotOrigin = h.issueAutopilotOriginDetail(r.Context(), issue, hidden)
-	if !needs.Origin {
-		return resp, nil
-	}
-	if origins := h.issueOrigins(r.Context(), issue.WorkspaceID, hidden, []issueOriginKey{{ID: issue.ID, CreatorType: issue.CreatorType}}); origins != nil {
-		resp.Origin = origins[resp.ID]
+	if needs.Origin {
+		if isQueryCancellation(r, detail.originFactsErr) {
+			return IssueResponse{}, detail.originFactsErr
+		}
+		if detail.originFactsErr != nil {
+			// Leave the key out rather than report a channel that was not read.
+			slog.Warn("load issue origin failed", append(logger.RequestAttrs(r), "issue_id", uuidToString(issue.ID), "error", detail.originFactsErr)...)
+		} else {
+			resp.Origin = issueOriginsFromFacts(detail.originFacts, []issueOriginKey{{ID: issue.ID, CreatorType: issue.CreatorType}}, hidden)[resp.ID]
+		}
 	}
 	return resp, nil
 }

@@ -95,6 +95,9 @@ func (h *Handler) legacyGetIssue(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp.AutopilotOrigin = h.issueAutopilotOriginDetail(r.Context(), issue, hidden)
+	if origins := h.issueOrigins(r.Context(), issue.WorkspaceID, hidden, []issueOriginKey{{ID: issue.ID, CreatorType: issue.CreatorType}}); origins != nil {
+		resp.Origin = origins[resp.ID]
+	}
 
 	if slices.Contains(strings.Split(r.URL.Query().Get("include"), ","), "pinned_comments") {
 		pinned, err := h.pinnedCommentResponses(r, issue)

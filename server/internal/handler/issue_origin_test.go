@@ -80,6 +80,12 @@ func TestIssueOriginChannels(t *testing.T) {
 		// A sub-issue reports its own create call, not its parent's channel.
 		{"sub-issue from issue run", agentCreated("sub-issue", task(agentID, testutil.Cols{"issue_id": parent}), testutil.Cols{"parent_issue_id": parent}),
 			want{typ: "agent_create", channel: "issue_run"}},
+		// An autopilot running as a project chat turn names both the chat and
+		// its run; it is reported as automation, without the session.
+		{"autopilot run in a project chat", agentCreated("autopilot chat turn", task(agentID, testutil.Cols{"chat_session_id": projectChat, "autopilot_run_id": "00000000-0000-7000-8000-0000000000ac"}), nil),
+			want{typ: "agent_create", channel: "autopilot"}},
+		{"autopilot run in a project channel", agentCreated("autopilot channel turn", task(agentID, testutil.Cols{"chat_session_id": projectChannel, "autopilot_run_id": "00000000-0000-7000-8000-0000000000ad"}), nil),
+			want{typ: "agent_create", channel: "autopilot"}},
 		{"task of another agent", agentCreated("foreign task", task(otherAgentID, testutil.Cols{"chat_session_id": projectChat}), nil),
 			want{typ: "agent_create", channel: "unknown"}},
 		{"autopilot", issue("autopilot", testutil.Cols{"creator_type": "member", "creator_id": testUserID, "origin_type": "autopilot", "origin_id": "00000000-0000-7000-8000-0000000000ab"}),
