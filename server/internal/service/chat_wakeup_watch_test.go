@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/multica-ai/multica/server/internal/testutil"
 	"github.com/multica-ai/multica/server/internal/util"
 	db "github.com/multica-ai/multica/server/pkg/db/generated"
@@ -390,5 +392,118 @@ func TestChatWakeupRepeatAllReady(t *testing.T) {
 	}
 	if _, input := f.turn(t, manual); !strings.Contains(input.Content, "This wakeup repeats") {
 		t.Fatalf("manual wake input:\n%s", input.Content)
+	}
+}
+
+// A wake that leaves a repeating watch active offers only check-ins as a
+// quiet ending, in project and ordinary chats; its last wake keeps finish.
+func TestChatWakeupRepeatTurnNeverOffersSilentFinish(t *testing.T) {
+	f := newChatWakeupFixture(t)
+	ctx := t.Context()
+	project := f.fx.Project(t, "Project")
+	f.fx.Exec(t, "update project set lead_agent_id=$1,chat_session_id=$2 where id=$3", f.source.AgentID, f.session, project)
+	f.fx.Exec(t, "update chat_session set is_project_main=true,project_id=$2,last_read_at=now() where id=$1", f.session, project)
+	issue := f.fx.Issue(t, "Watch me")
+	f.fx.Exec(t, "update issue set project_id=$2 where id=$1", issue, project)
+	w := f.create(t, ChatWakeupInput{Condition: watchCondition(map[string]any{
+		"type": "issue", "issue_id": issue, "state": "settled", "repeat": true,
+	})})
+	// The requester answered a decision on the issue: a self-handled signal.
+	f.fx.Exec(t, "insert into comment(issue_id,workspace_id,author_type,author_id,content) values ($1,$2,'member',$3,'Go ahead')", issue, w.WorkspaceID, w.RequesterID)
+	f.fx.Exec(t, `insert into comment(issue_id,workspace_id,author_type,author_id,content,question,question_answer_comment_id,question_answered_at)
+ select issue_id,workspace_id,'agent',$2,'Decision','{}',id,now() from comment where issue_id=$1`, issue, f.source.AgentID)
+
+	check := func(name string) {
+		t.Helper()
+		keep := f.svc.watchTurnInput(ctx, w, ChatWakeupReasonCondition, nil, false, true)
+		if strings.Contains(keep, "--silent") || !strings.Contains(keep, "chat wakeup checkin") || !strings.Contains(keep, "This wakeup repeats") {
+			t.Fatalf("%s: a turn that keeps watching offers a silent finish:\n%s", name, keep)
+		}
+		last := f.svc.watchTurnInput(ctx, w, ChatWakeupReasonCondition, nil, false, false)
+		if !strings.Contains(last, "last wake") {
+			t.Fatalf("%s: last wake lacks its ending:\n%s", name, last)
+		}
+	}
+	check("project chat")
+	if !strings.Contains(f.svc.watchTurnInput(ctx, w, ChatWakeupReasonCondition, nil, false, false), "--silent") {
+		t.Fatal("project chat's last wake lost the silent finish for a handled result")
+	}
+
+	f.fx.Exec(t, "update chat_session set is_project_main=false,project_id=null where id=$1", f.session)
+	f.svc.Tasks.FeatureFlags = multicaV1Flags(util.UUIDToString(w.WorkspaceID))
+	check("ordinary chat")
+}
+
+// After a change undone inside the window, the next wake reports only its
+// own window, and issues that changed without hitting keep their sequence.
+func TestChatWakeupPassedBelongsToItsWindow(t *testing.T) {
+	f := newChatWakeupFixture(t)
+	a := f.fx.Issue(t, "Flaky", testutil.Cols{"status": "in_progress"})
+	b := f.fx.Issue(t, "Sibling", testutil.Cols{"status": "in_progress"})
+	f.workOn(t, a)
+	f.workOn(t, b)
+	w := f.create(t, ChatWakeupInput{Condition: watchCondition(map[string]any{
+		"type": "issues", "issue_ids": []string{a, b}, "state": "settled", "coalesce_seconds": 60,
+	})})
+	f.move(t, a, "blocked")
+	f.dueNow(t, w.ID)
+	f.process(t, w.ID)
+	f.move(t, a, "in_progress")
+	f.at(f.clock.Add(61 * time.Second))
+	f.dueNow(t, w.ID)
+	if got := f.process(t, w.ID); got.LastTaskID.Valid {
+		t.Fatalf("undone change woke the agent: %+v", got)
+	}
+
+	// Hours later: a reaches review while b moves back to todo in the window.
+	f.at(f.clock.Add(3 * time.Hour))
+	f.move(t, a, "in_review")
+	f.dueNow(t, w.ID)
+	f.process(t, w.ID)
+	f.move(t, b, "todo")
+	f.at(f.clock.Add(61 * time.Second))
+	f.dueNow(t, w.ID)
+	got := f.process(t, w.ID)
+	if got.Status != "fired" {
+		t.Fatalf("review did not wake: %+v", got)
+	}
+	_, observed := f.observedOf(t, got)
+	if item := watchedItem(t, observed, 0); item["identifier"] == nil || passedOf(item) != "in_progress>in_review" {
+		t.Fatalf("hit issue reports an old window: %v", observed)
+	}
+	others, _ := observed["others"].([]any)
+	if len(others) != 1 || passedOf(others[0].(map[string]any)) != "in_progress>todo" {
+		t.Fatalf("other issue lost its changes in the window: %v", observed)
+	}
+}
+
+// A quiet end is written in the evaluating transaction: an update made after
+// that evaluation is not ended with it.
+func TestChatWakeupQuietEndHappensUnderTheEvaluationLock(t *testing.T) {
+	f := newChatWakeupFixture(t)
+	issue := f.fx.Issue(t, "Ends", testutil.Cols{"status": "in_progress"})
+	w := f.create(t, ChatWakeupInput{Condition: watchCondition(map[string]any{
+		"type": "issue", "issue_id": issue, "enters": []string{"blocked"}, "repeat": true, "coalesce_seconds": 0,
+	})})
+	f.move(t, issue, "done")
+	f.dueNow(t, w.ID)
+	var d *chatWakeupDecision
+	err := f.svc.inTx(t.Context(), func(tx pgx.Tx, qtx *db.Queries) error {
+		locked, err := qtx.LockChatWakeup(t.Context(), w.ID)
+		if err != nil {
+			return err
+		}
+		c, _ := chatWatchCondition(locked.Condition)
+		d, err = f.svc.decideChatWatch(t.Context(), tx, qtx, locked, c, f.clock)
+		return err
+	})
+	if err != nil || d == nil || !d.ended.ID.Valid || d.ended.Status != "fired" || d.ended.EndReason.String != chatWatchEndedReason {
+		t.Fatalf("decision = %+v err=%v, want the wakeup ended in the evaluation", d, err)
+	}
+	// The row is already ended; a later update cannot be swept up by it.
+	if _, err := f.svc.Update(t.Context(), f.source, w.ID, ChatWakeupInput{Title: "t", Instruction: "i", Condition: watchCondition(map[string]any{
+		"type": "issue", "issue_id": f.fx.Issue(t, "New target"), "state": "settled",
+	})}); !errors.Is(err, ErrChatWakeupEnded) {
+		t.Fatalf("update after the quiet end: err = %v", err)
 	}
 }

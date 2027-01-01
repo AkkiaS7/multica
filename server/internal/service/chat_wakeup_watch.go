@@ -433,7 +433,10 @@ func evaluateChatWatch(ctx context.Context, tx pgx.Tx, q *db.Queries, w db.ChatW
 	window := c.coalesce()
 	switch {
 	case !hitNow:
+		// Nothing to report: what happened so far belongs to no wake, so the
+		// next window's sequence starts from the statuses seen now.
 		st.Since = nil
+		st.Passed = map[string][]string{}
 		out.end = c.Repeat && terminal
 	case st.Since == nil && window > 0:
 		started := now
@@ -489,7 +492,11 @@ func evaluateChatWatch(ctx context.Context, tx pgx.Tx, q *db.Queries, w db.ChatW
 			items = append(items, entry)
 			continue
 		}
-		watching = append(watching, map[string]any{"identifier": it.identifier, "status": it.status})
+		other := map[string]any{"identifier": it.identifier, "status": it.status}
+		if trail := st.Passed[it.id]; len(trail) > 0 {
+			other["passed"] = trail
+		}
+		watching = append(watching, other)
 	}
 	out.observed = map[string]any{
 		"trigger":  strings.Join(triggers, ","),
@@ -555,7 +562,13 @@ func (s *ChatWakeupService) decideChatWatch(ctx context.Context, tx pgx.Tx, qtx 
 	case res.fire:
 		return &chatWakeupDecision{reason: ChatWakeupReasonCondition, observed: res.observed, watchState: &res.firedState, watchLast: res.last}, nil
 	case res.end:
-		return &chatWakeupDecision{endReason: chatWatchEndedReason}, nil
+		// End it here, under the row lock this evaluation holds, so a
+		// concurrent update of what it watches cannot be ended with it.
+		ended, err := qtx.EndChatWakeup(ctx, db.EndChatWakeupParams{ID: w.ID, Status: "fired", EndReason: pgtype.Text{String: chatWatchEndedReason, Valid: true}})
+		if err != nil {
+			return nil, err
+		}
+		return &chatWakeupDecision{ended: ended}, nil
 	}
 	return nil, nil
 }
