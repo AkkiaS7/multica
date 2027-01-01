@@ -53,7 +53,7 @@ func newChatWakeupCommand() *cobra.Command {
 		f.String("instruction-file", "", "Read the instruction from a UTF-8 file")
 		f.String("until-issue", "", "Condition: issue ISSUE reaches --state (or --status)")
 		f.String("until-issues", "", "Condition: comma-separated issues (IDs or identifiers, up to 50) all reach --state (or --status)")
-		f.Bool("wake-on-blocked", true, "With --until-issues: wake early if any watched issue enters blocked or awaiting_decision")
+		f.Bool("wake-on-blocked", true, "With --until-issues (on by default) or --until-issue (pass it to turn it on): wake early if a watched issue enters blocked or awaiting_decision")
 		f.String("state", "", "With --until-issue / --until-issues: ready (in_review or a done/closed category), done, ended (done or cancelled), in_review or blocked. Default: done with --until-issue, ready with --until-issues")
 		f.String("status", "", "With --until-issue / --until-issues: one exact status key instead of --state")
 		f.String("until-children-done", "", "Condition: every sub-issue of ISSUE is closed (or those up to --stage)")
@@ -239,6 +239,11 @@ func chatWakeupConditionFromFlags(ctx context.Context, cmd *cobra.Command, clien
 			return nil, err
 		}
 		c := map[string]any{"type": "issue", "issue_id": id}
+		// Off unless asked for, so existing --until-issue waits keep their meaning.
+		if cmd.Flags().Changed("wake-on-blocked") {
+			wakeOnBlocked, _ := cmd.Flags().GetBool("wake-on-blocked")
+			c["wake_on_blocked"] = wakeOnBlocked
+		}
 		switch {
 		case state != "" && status != "":
 			return nil, fmt.Errorf("use --state or --status, not both")
@@ -288,6 +293,9 @@ func chatWakeupConditionFromFlags(ctx context.Context, cmd *cobra.Command, clien
 	}
 	if untilIssue == "" && untilIssues == "" && (state != "" || status != "") {
 		return nil, fmt.Errorf("--state and --status require --until-issue or --until-issues")
+	}
+	if untilIssue == "" && untilIssues == "" && cmd.Flags().Changed("wake-on-blocked") {
+		return nil, fmt.Errorf("--wake-on-blocked requires --until-issue or --until-issues")
 	}
 	stage, _ := cmd.Flags().GetInt32("stage")
 	if v, _ := cmd.Flags().GetString("until-children-done"); v != "" {
