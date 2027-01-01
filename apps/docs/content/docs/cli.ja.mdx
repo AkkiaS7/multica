@@ -303,6 +303,8 @@ multica chat wakeup list
 
 条件には `--until-issue` と `--state` または `--status`、`--until-children-done` と任意の `--stage`、`--until-pr`、`--until-run`、`--until-reply` と任意の `--from <user-id>` を使えます。`--until-issue` に `--wake-on-blocked` を付けると、目標に達する前に issue が `blocked` または `awaiting_decision` になった時点でもエージェントを早めに起動します。PR 条件は、このワークスペースにミラーされた GitHub PR を `owner/repo#N[:merged|closed|checks]` 形式で指定します。`checks` は現在の head のチェック終了を待ち、成功も失敗も対象です。`checks` 条件は、サーバーが GitHub から CI 状態を読み取れる場合にのみ作成できます。セルフホストのサーバーでは `GITHUB_APP_ID` と `GITHUB_APP_PRIVATE_KEY` が必要です（[GitHub 連携](/github-integration)を参照）。作成時にすでに終了しているチェック結果は基準として記録され、その結果だけでは直ちにエージェントを起動しません。
 
+課題の進み具合を追うには、`--until-issue` と `--until-issues` で `--state settled` も使えます。課題の動きが止まったときにエージェントを起こします。つまり `backlog`、`todo`、`in_progress` 以外のステータス（カスタムステータスを含む）に入ったとき、または `in_progress` のままキュー中・実行中の実行がなくなったときです。`--until-issues` では、いずれか 1 件が該当すれば起こします。`--enters <ステータス,...>` と `--leaves <ステータス,...>` は `--state` / `--status` の代わりに使い、課題がそのいずれかに入ったとき、またはそこから移ったときに起こします。`--repeat` を付けると起こした後も有効なまま残り、監視中の課題がすべて完了またはキャンセルになるか期限が来るまで、次の変化で再び起こします。繰り返しの起動で報告することがなければ `checkin <id> --note "..."` で静かに終えられます。`--coalesce <期間>`（`settled`、`--enters` / `--leaves`、`--repeat` では既定 `60s`、最大 `10m`、`0s` で無効）は、期間内の連続した変化を 1 回の起動にまとめ、各課題の最終ステータスと経由したステータスを伝えます。
+
 `list`、`get <id>` で確認し、`cancel <id>` でキャンセルします。定期確認の実行中は、`checkin <id> --note "..."` で返信を送らずに状況を記録できます。目的を達成したら `finish <id>` で確認を終えます。期限到来による最後の実行では必ず報告し、無言のチェックインはできません。
 
 ## エージェントとスキル

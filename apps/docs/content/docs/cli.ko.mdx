@@ -303,6 +303,8 @@ multica chat wakeup list
 
 조건은 `--until-issue`와 `--state` 또는 `--status`, `--until-children-done`과 선택 사항인 `--stage`, `--until-pr`, `--until-run`, `--until-reply`와 선택 사항인 `--from <user-id>`를 지원합니다. `--until-issue`에 `--wake-on-blocked`를 추가하면 이슈가 목표에 도달하기 전에 `blocked` 또는 `awaiting_decision`이 될 때도 에이전트를 일찍 깨웁니다. PR 조건은 이 워크스페이스에 미러링된 GitHub PR을 `owner/repo#N[:merged|closed|checks]` 형식으로 지정합니다. `checks`는 현재 head의 검사가 성공 또는 실패로 끝날 때까지 기다립니다. `checks` 조건은 서버가 GitHub에서 CI 상태를 읽을 수 있을 때만 만들 수 있습니다. 자체 호스팅 서버에는 `GITHUB_APP_ID`와 `GITHUB_APP_PRIVATE_KEY`가 필요합니다([GitHub 연동](/github-integration) 참고). 생성 시 이미 끝난 검사 결과는 기준으로 기록되며 그 결과만으로 에이전트를 즉시 깨우지는 않습니다.
 
+이슈 진행 상황을 따라가려면 `--until-issue`와 `--until-issues`에 `--state settled`도 쓸 수 있습니다. 이슈가 더 이상 진행되지 않을 때, 즉 `backlog`, `todo`, `in_progress` 이외의 상태(사용자 지정 상태 포함)에 들어가거나 `in_progress`에 머물러 있지만 대기 중이거나 실행 중인 실행이 없을 때 에이전트를 깨웁니다. `--until-issues`에서는 이슈 하나만 해당돼도 깨웁니다. `--enters <상태,...>`와 `--leaves <상태,...>`는 `--state` / `--status` 대신 쓰며, 이슈가 그 상태 중 하나에 들어가거나 그 상태에서 벗어날 때 깨웁니다. `--repeat`를 붙이면 깨운 뒤에도 웨이크업이 유지되어, 감시 중인 이슈가 모두 완료되거나 취소될 때까지 또는 기한까지 다음 변화마다 다시 깨웁니다. 반복 웨이크업에서 알릴 내용이 없으면 `checkin <id> --note "..."`로 조용히 끝낼 수 있습니다. `--coalesce <기간>`(`settled`, `--enters` / `--leaves`, `--repeat`에서 기본 `60s`, 최대 `10m`, `0s`이면 끔)은 기간 안의 연속된 변화를 한 번의 웨이크업으로 묶고, 각 이슈의 최종 상태와 거쳐 간 상태를 알려 줍니다.
+
 `list`, `get <id>`로 조회하고 `cancel <id>`로 취소하세요. 주기적 확인 실행에서는 `checkin <id> --note "..."`으로 답변 없이 상황을 기록할 수 있습니다. 목표를 달성하면 `finish <id>`로 확인을 끝냅니다. 기한에 도달한 마지막 실행은 반드시 보고해야 하며 조용히 체크인할 수 없습니다.
 
 ## 에이전트와 스킬
