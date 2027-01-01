@@ -301,14 +301,25 @@ func TestReportTaskUsageTerminalFailuresMeterAtMostOnce(t *testing.T) {
 		// so the trigger cannot fire for it or for other tests' rows.
 		suffix := strings.ReplaceAll(taskID, "-", "")
 		fn, trigger := "test_fail_claim_"+suffix, "test_fail_claim_"+suffix
-		dbfx.Exec(t, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected claim failure'; END $$`)
+		ctx := context.Background()
+		if _, err := testPool.Exec(ctx, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected claim failure'; END $$`); err != nil {
+			t.Fatalf("install failure function: %v", err)
+		}
 		dropTrigger := func() {
-			dbfx.Exec(t, `DROP TRIGGER IF EXISTS `+trigger+` ON task_usage`)
-			dbfx.Exec(t, `DROP FUNCTION IF EXISTS `+fn+`()`)
+			// Shared-table DDL goes through ExecDDL so a lock held by another
+			// package's test retries instead of queueing behind it.
+			if err := testutil.ExecDDL(ctx, testPool, `DROP TRIGGER IF EXISTS `+trigger+` ON task_usage`); err != nil {
+				t.Errorf("drop failure trigger: %v", err)
+			}
+			if _, err := testPool.Exec(ctx, `DROP FUNCTION IF EXISTS `+fn+`()`); err != nil {
+				t.Errorf("drop failure function: %v", err)
+			}
 		}
 		t.Cleanup(dropTrigger)
-		dbfx.Exec(t, `CREATE TRIGGER `+trigger+` BEFORE UPDATE OF terminal_metered_at ON task_usage
-			FOR EACH ROW WHEN (NEW.task_id = '`+taskID+`'::uuid) EXECUTE FUNCTION `+fn+`()`)
+		if err := testutil.ExecDDL(ctx, testPool, `CREATE TRIGGER `+trigger+` BEFORE UPDATE OF terminal_metered_at ON task_usage
+			FOR EACH ROW WHEN (NEW.task_id = '`+taskID+`'::uuid) EXECUTE FUNCTION `+fn+`()`); err != nil {
+			t.Fatalf("install failure trigger: %v", err)
+		}
 
 		// The row already exists from a snapshot, so the terminal upsert
 		// succeeds and only the claim after it fails.
