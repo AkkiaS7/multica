@@ -294,6 +294,8 @@ multica chat wakeup list
 
 條件包括 `--until-issue` 搭配 `--state` 或 `--status`、`--until-children-done` 搭配可選的 `--stage`、`--until-pr`、`--until-run`，以及 `--until-reply` 搭配可選的 `--from <user-id>`。`--until-issue` 加上 `--wake-on-blocked` 後，任務在達到目標前進入 `blocked` 或 `awaiting_decision` 時也會提前喚醒 AI 代理。PR 條件使用目前工作區已鏡像的 GitHub PR，格式為 `owner/repo#N[:merged|closed|checks]`。`checks` 等待目前 head 的檢查結束，成功或失敗都算結束。只有伺服器能從 GitHub 讀取 CI 狀態時才能建立 `checks` 條件；自託管伺服器需要設定 `GITHUB_APP_ID` 和 `GITHUB_APP_PRIVATE_KEY`（見 [GitHub 整合](/github-integration)）。建立時已經結束的檢查結果會作為基準，不會立即喚醒 AI 代理。
 
+要跟進任務進度，`--until-issue` 和 `--until-issues` 還支援 `--state settled`：任務不再推進時喚醒智能體，即進入 `backlog`、`todo`、`in_progress` 以外的任何狀態（包括自訂狀態），或仍在 `in_progress` 但已沒有排隊中或執行中的執行。使用 `--until-issues` 時，任意一個任務滿足即喚醒。`--enters <狀態,...>` 和 `--leaves <狀態,...>` 取代 `--state` / `--status`，在任務進入這些狀態之一、或從這些狀態流轉出去時喚醒。`--repeat` 讓喚醒在每次觸發後繼續生效，下一次變化時再次喚醒，直到被追蹤的任務全部完成或取消，或到達截止時間；重複喚醒中沒有需要回報的內容時，可用 `checkin <id> --note "..."` 靜默結束。`--coalesce <時長>`（使用 `settled`、`--enters` / `--leaves` 或 `--repeat` 時預設 `60s`，最長 `10m`，`0s` 關閉）把視窗內的連續變化合併為一次喚醒，並列出每個任務的最終狀態和經過的狀態序列。
+
 用 `list`、`get <id>` 查看記錄，`cancel <id>` 取消喚醒。定期檢查執行中，`checkin <id> --note "..."` 記錄進展但不傳送回覆；目標達成後用 `finish <id>` 結束檢查。到期的最後一次執行必須回報，不能靜默簽到。
 
 ## AI 代理和 skill

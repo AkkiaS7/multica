@@ -198,12 +198,51 @@ func TestWakeupConditionOtherIssueBlocked(t *testing.T) {
 	}
 }
 
+// settled reads the watched issue the way a chat wakeup's settled wait does:
+// an in_progress issue counts once nobody works on it.
+func TestWakeupConditionOtherIssueSettled(t *testing.T) {
+	f, s, issue, agent := conditionFixture(t)
+	ctx := context.Background()
+	workspace := parseTestUUID(t, f.WorkspaceID)
+	other := f.Issue(t, "Child at work", testutil.Cols{"status": "in_progress"})
+	run := f.Task(t, agent, testutil.Cols{"runtime_id": testutil.Raw("(SELECT runtime_id FROM agent WHERE id = '" + agent + "')"), "issue_id": other, "status": "running", "started_at": testutil.Raw("now()")})
+	w := wakeCreate(t, f, s, issue, WakeupInput{AgentID: agent, Kind: "event", Instruction: "Look at the child",
+		Condition: condition(t, map[string]any{"type": "other_issue", "issue_id": other, "state": "settled"})})
+	tick := func() db.IssueWakeup {
+		t.Helper()
+		f.Exec(t, "UPDATE issue_wakeup SET next_fire_at=now()-interval '1 second' WHERE id=$1 AND next_fire_at IS NOT NULL", w.ID)
+		if err := s.TickWorkspaces(ctx, workspace); err != nil {
+			t.Fatal(err)
+		}
+		got, err := f.q.LocklessWakeup(ctx, w.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	if got := tick(); !got.Enabled || got.FireCount != 0 {
+		t.Fatalf("worked-on child fired a settled rule: enabled=%t fire_count=%d", got.Enabled, got.FireCount)
+	}
+	f.Exec(t, "UPDATE agent_task_queue SET status='completed', completed_at=now() WHERE id=$1", run)
+	got := tick()
+	if got.Enabled || got.FireCount != 1 || wakeRuns(t, f, w.ID) != 1 {
+		t.Fatalf("stopped child: enabled=%t fire_count=%d last_error=%+v", got.Enabled, got.FireCount, got.LastError)
+	}
+	task, err := f.q.GetAgentTask(ctx, got.LastTaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(task.HandoffNote.String, `"nobody_working":true`) {
+		t.Fatalf("stopped observation missing from the run: %s", task.HandoffNote.String)
+	}
+}
+
 func TestWakeupConditionOtherIssueRejectsUnknownState(t *testing.T) {
 	f, s, issue, agent := conditionFixture(t)
 	other := f.Issue(t, "Watched", testutil.Cols{"status": "todo"})
 	_, err := s.Create(context.Background(), issue, parseTestUUID(t, f.UserID), pgtype.UUID{}, WakeupInput{AgentID: agent, Kind: "event", Instruction: "x",
 		Condition: condition(t, map[string]any{"type": "other_issue", "issue_id": other, "state": "in_progress"})})
-	if err == nil || !strings.Contains(err.Error(), "state must be done, ended, in_review or blocked") {
+	if err == nil || !strings.Contains(err.Error(), "state must be done, ended, in_review, blocked or settled") {
 		t.Fatalf("unknown state error = %v", err)
 	}
 }

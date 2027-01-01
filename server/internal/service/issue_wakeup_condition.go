@@ -56,8 +56,8 @@ type WakeupCondition struct {
 	Event  string `json:"event,omitempty"`
 	Repo   string `json:"repo,omitempty"`
 	Number int32  `json:"number,omitempty"`
-	// other_issue: the watched issue and done | ended | in_review | blocked. The
-	// identifier is recorded for display; clients never set it.
+	// other_issue: the watched issue and done | ended | in_review | blocked |
+	// settled. The identifier is recorded for display; clients never set it.
 	IssueID    string `json:"issue_id,omitempty"`
 	State      string `json:"state,omitempty"`
 	Identifier string `json:"identifier,omitempty"`
@@ -225,8 +225,8 @@ func validateCondition(ctx context.Context, tx pgx.Tx, issue db.Issue, raw json.
 		if id == issue.ID {
 			return nil, nil, badCondition("watch another issue, not this one")
 		}
-		if c.State != "done" && c.State != "ended" && c.State != "in_review" && c.State != "blocked" {
-			return nil, nil, badCondition("state must be done, ended, in_review or blocked")
+		if c.State != "done" && c.State != "ended" && c.State != "in_review" && c.State != "blocked" && c.State != "settled" {
+			return nil, nil, badCondition("state must be done, ended, in_review, blocked or settled")
 		}
 		var identifier string
 		err = tx.QueryRow(ctx, "SELECT ws.issue_prefix||'-'||i.number FROM issue i JOIN workspace ws ON ws.id=i.workspace_id WHERE i.workspace_id=$1 AND i.id=$2", ws, id).Scan(&identifier)
@@ -471,6 +471,23 @@ func (s *IssueWakeupService) evaluateCondition(ctx context.Context, tx pgx.Tx, q
 			met = status == "in_review"
 		case "blocked":
 			met = status == "blocked"
+		case "settled":
+			// Same reading as a chat wakeup's settled wait: out of backlog,
+			// todo and in_progress, or in_progress with nobody working on it.
+			met = !chatIssueStatusInMotion(status)
+			if status == issuestatus.InProgress {
+				id, err := util.ParseUUID(c.IssueID)
+				if err != nil {
+					return false, "", nil, err
+				}
+				readings, err := ReadIssueDelivery(ctx, tx, q, w.WorkspaceID, []pgtype.UUID{id})
+				if err != nil {
+					return false, "", nil, err
+				}
+				if len(readings) == 1 && readings[0].Stopped() {
+					return true, "issue:" + status + ":stopped", map[string]any{"issue_id": c.IssueID, "status": status, "nobody_working": true}, nil
+				}
+			}
 		}
 		return met, "issue:" + status, map[string]any{"issue_id": c.IssueID, "status": status}, nil
 	}

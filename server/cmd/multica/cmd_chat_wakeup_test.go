@@ -71,3 +71,37 @@ func TestChatWakeupWakeOnBlockedNeedsAnIssueCondition(t *testing.T) {
 		}
 	}
 }
+
+func TestChatWakeupWatchFlags(t *testing.T) {
+	const issue = "a57c0511-1ebc-471d-a314-438ca16cc75d"
+	cond, err := chatWakeupConditionFromFlags(context.Background(), chatWakeupCreateCmd(t,
+		"--until-issue", issue, "--enters", "blocked, awaiting_trigger", "--leaves", "in_review", "--repeat", "--coalesce", "2m"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cond["state"]; ok {
+		t.Fatalf("enters/leaves got a default state: %v", cond)
+	}
+	if got := cond["enters"].([]string); len(got) != 2 || got[1] != "awaiting_trigger" {
+		t.Fatalf("enters = %v", cond["enters"])
+	}
+	if cond["leaves"].([]string)[0] != "in_review" || cond["repeat"] != true || cond["coalesce_seconds"] != int64(120) {
+		t.Fatalf("condition = %v", cond)
+	}
+	cond, err = chatWakeupConditionFromFlags(context.Background(), chatWakeupCreateCmd(t,
+		"--until-issues", issue, "--state", "settled", "--coalesce", "0"), nil)
+	if err != nil || cond["state"] != "settled" || cond["coalesce_seconds"] != int64(0) {
+		t.Fatalf("settled condition = %v (%v)", cond, err)
+	}
+	for args, want := range map[string][]string{
+		"--enters requires --until-issue or --until-issues": {"--after", "1h", "--enters", "blocked"},
+		"--repeat requires --until-issue or --until-issues": {"--after", "1h", "--repeat"},
+		"not both":     {"--until-issue", issue, "--state", "done", "--enters", "blocked"},
+		"whole-second": {"--until-issue", issue, "--state", "settled", "--coalesce", "soon"},
+	} {
+		_, err := chatWakeupConditionFromFlags(context.Background(), chatWakeupCreateCmd(t, want...), nil)
+		if err == nil || !strings.Contains(err.Error(), args) {
+			t.Errorf("%v: err = %v, want %q", want, err, args)
+		}
+	}
+}

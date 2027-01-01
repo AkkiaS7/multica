@@ -171,6 +171,21 @@ type SubIssueDelivery struct {
 	facts subIssueFacts
 }
 
+// Stopped reports an issue nobody moves on any more: no run queued or
+// running, no accepted input or own wakeup pending, no sub-issue round it
+// waits for, and no open blocker the platform will start it after. It is the
+// reading "after all delivered" uses for each sub-issue, minus the parking
+// rules that only make sense under a parent.
+func (d SubIssueDelivery) Stopped() bool {
+	switch d.State {
+	case SubIssueSettled:
+		return true
+	case SubIssueNotStarted:
+		return !d.facts.Blocked && !d.facts.Parked
+	}
+	return false
+}
+
 // Undelivered reports a sub-issue that stopped without handing over its work.
 func (d SubIssueDelivery) Undelivered() bool {
 	return d.State == SubIssueSettled && d.Reason != "delivered" && d.Reason != "cancelled"
@@ -272,10 +287,15 @@ func (e childEvent) news(now subIssueFacts, wasParked bool) bool {
 	return (now.ActiveRun == "" || now.queued()) && now.LastRun == ""
 }
 
-const subIssueDeliverySQL = `SELECT i.id,i.number,i.title,i.status,COALESCE(i.assignee_type,''),
+// issueDeliveryColumns are the facts one issue is read with. $1 names the
+// issues (see the queries below), $2 the workspace, $3 the reading rule (NULL
+// outside a rule) and $4 the child-change hint that rule consumes. A pending
+// child change is read against the issue's own parent, which is $1 when
+// sub-issues are read.
+const issueDeliveryColumns = `SELECT i.id,i.number,i.title,i.status,COALESCE(i.assignee_type,''),
  i.triage_state IS NOT NULL,
  COALESCE(p.visibility='private' AND i.project_id IS DISTINCT FROM parent.project_id,false),
- $3::uuid IS NOT NULL AND (EXISTS(SELECT 1 FROM issue_child_event e WHERE e.child_id=i.id AND e.parent_id=$1 AND e.processed_at IS NULL)
+ $3::uuid IS NOT NULL AND (EXISTS(SELECT 1 FROM issue_child_event e WHERE e.child_id=i.id AND e.parent_id=i.parent_issue_id AND e.processed_at IS NULL)
   OR EXISTS(SELECT 1 FROM issue_wakeup_receipt r,jsonb_array_elements(r.payload->'events') e
    WHERE r.wakeup_id=$3 AND r.event_type=$4 AND r.processed_at IS NULL AND e->>'child_id'=i.id::text)),
  COALESCE((SELECT t.status FROM agent_task_queue t WHERE t.issue_id=i.id
@@ -288,12 +308,24 @@ const subIssueDeliverySQL = `SELECT i.id,i.number,i.title,i.status,COALESCE(i.as
   AND ((w.expires_at IS NOT NULL AND w.expires_at>now()) OR (w.kind='at' AND w.next_fire_at>now())
    OR (w.kind='event' AND w.condition IS NOT NULL AND w.expires_at IS NULL AND w.source_task_id IS NOT NULL))),
  EXISTS(SELECT 1 FROM issue_wakeup w WHERE w.issue_id=i.id AND w.enabled AND w.system_rule='blockers_done' AND w.condition_state='' AND w.next_fire_at IS NOT NULL),
- i.status NOT IN ('done','cancelled') AND issue_has_open_blockers(i.workspace_id,i.id)
- FROM issue i JOIN issue parent ON parent.id=i.parent_issue_id LEFT JOIN project p ON p.id=i.project_id
- LEFT JOIN LATERAL (SELECT t.status,COALESCE(t.started_at,t.created_at) AS began FROM agent_task_queue t WHERE t.issue_id=i.id
+ i.status NOT IN ('done','cancelled') AND issue_has_open_blockers(i.workspace_id,i.id)`
+
+// issueDeliveryLastRun joins the last run that ended after starting, or failed.
+const issueDeliveryLastRun = ` LEFT JOIN LATERAL (SELECT t.status,COALESCE(t.started_at,t.created_at) AS began FROM agent_task_queue t WHERE t.issue_id=i.id
   AND (t.status IN ('completed','failed') OR t.status='cancelled' AND t.started_at IS NOT NULL)
-  ORDER BY t.completed_at DESC NULLS LAST,t.id DESC LIMIT 1) last ON true
- WHERE i.parent_issue_id=$1 AND i.workspace_id=$2 ORDER BY i.stage NULLS LAST,i.number`
+  ORDER BY t.completed_at DESC NULLS LAST,t.id DESC LIMIT 1) last ON true`
+
+const subIssueDeliverySQL = issueDeliveryColumns +
+	` FROM issue i JOIN issue parent ON parent.id=i.parent_issue_id LEFT JOIN project p ON p.id=i.project_id` +
+	issueDeliveryLastRun +
+	` WHERE i.parent_issue_id=$1 AND i.workspace_id=$2 ORDER BY i.stage NULLS LAST,i.number`
+
+// issueDeliverySQL reads named issues, whatever their parent. Restricted only
+// means something under a parent and is not read from it.
+const issueDeliverySQL = issueDeliveryColumns +
+	` FROM issue i LEFT JOIN issue parent ON parent.id=i.parent_issue_id LEFT JOIN project p ON p.id=i.project_id` +
+	issueDeliveryLastRun +
+	` WHERE i.id=ANY($1::uuid[]) AND i.workspace_id=$2 ORDER BY i.number`
 
 // ReadSubIssueDelivery reads what each sub-issue of an issue counts as while
 // the issue waits for delivery.
@@ -309,6 +341,24 @@ func readSubIssueDelivery(ctx context.Context, conn db.DBTX, q *db.Queries, work
 	if err != nil {
 		return nil, err
 	}
+	return collectIssueDelivery(ctx, conn, q, workspace, rows, depth)
+}
+
+// ReadIssueDelivery reads named issues the way a rule waiting for delivery
+// reads sub-issues, so other watchers can tell whether anyone still works on
+// them (SubIssueDelivery.Stopped). Issues not in the workspace are left out.
+func ReadIssueDelivery(ctx context.Context, conn db.DBTX, q *db.Queries, workspace pgtype.UUID, issues []pgtype.UUID) ([]SubIssueDelivery, error) {
+	if len(issues) == 0 {
+		return nil, nil
+	}
+	rows, err := conn.Query(ctx, issueDeliverySQL, issues, workspace, pgtype.UUID{}, childChangeHint)
+	if err != nil {
+		return nil, err
+	}
+	return collectIssueDelivery(ctx, conn, q, workspace, rows, 0)
+}
+
+func collectIssueDelivery(ctx context.Context, conn db.DBTX, q *db.Queries, workspace pgtype.UUID, rows pgx.Rows, depth int) ([]SubIssueDelivery, error) {
 	children, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (SubIssueDelivery, error) {
 		var d SubIssueDelivery
 		f := &d.facts

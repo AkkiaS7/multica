@@ -30,6 +30,19 @@ Kinds (pick exactly one):
   --at / --after       a single reminder at a time
   --every              a periodic check; quiet check-ins send nothing
 
+Following an issue's progress (--until-issue / --until-issues):
+  --state settled      wake once it stops moving: any status but backlog,
+                       todo and in_progress, or in_progress with no run queued
+                       or running (the same reading as waking a parent once
+                       its sub-issues are all delivered)
+  --enters / --leaves  wake when it enters, or moves out of, these statuses
+  --repeat             stay active and wake on every such change, until every
+                       watched issue is done or closed; from a wake with
+                       nothing to report, run checkin to stay quiet
+  --coalesce 60s       changes inside the window wake once; the wake lists
+                       each issue's final status and the statuses it passed
+                       through (default 60s for the three above)
+
 Every wakeup ends. Conditions and checks run until --expires-in/--expires-at
 (default 24h, at most 7 days); if the deadline comes first you are woken once
 more to tell the user where things stand. Tell the user what you are waiting
@@ -54,8 +67,12 @@ func newChatWakeupCommand() *cobra.Command {
 		f.String("until-issue", "", "Condition: issue ISSUE reaches --state (or --status)")
 		f.String("until-issues", "", "Condition: comma-separated issues (IDs or identifiers, up to 50) all reach --state (or --status)")
 		f.Bool("wake-on-blocked", true, "With --until-issues (on by default) or --until-issue (pass it to turn it on): wake early if a watched issue enters blocked or awaiting_decision")
-		f.String("state", "", "With --until-issue / --until-issues: ready (in_review or a done/closed category), done, ended (done or cancelled), in_review or blocked. Default: done with --until-issue, ready with --until-issues")
+		f.String("state", "", "With --until-issue / --until-issues: ready (in_review or a done/closed category), done, ended (done or cancelled), in_review, blocked, or settled (any status but backlog, todo and in_progress, or in_progress with no run queued or running; with --until-issues any one issue settling wakes you). Default: done with --until-issue, ready with --until-issues")
 		f.String("status", "", "With --until-issue / --until-issues: one exact status key instead of --state")
+		f.String("enters", "", "With --until-issue / --until-issues, instead of --state/--status: wake when a watched issue enters one of these comma-separated statuses")
+		f.String("leaves", "", "With --until-issue / --until-issues, instead of --state/--status: wake when a watched issue moves out of these comma-separated statuses")
+		f.Bool("repeat", false, "With --until-issue / --until-issues: stay active after each wake and wake again on the next change, until every watched issue is done or closed, or the deadline")
+		f.String("coalesce", "", "With --until-issue / --until-issues: changes within this window of the first one wake once, e.g. 2m or 0s (default 60s with settled, --enters/--leaves or --repeat; at most 10m)")
 		f.String("until-children-done", "", "Condition: every sub-issue of ISSUE is closed (or those up to --stage)")
 		f.Int32("stage", 0, "With --until-children-done: this stage and earlier ones")
 		f.String("until-pr", "", "Condition: owner/repo#N[:merged|closed|checks] (GitHub; default merged)")
@@ -122,7 +139,7 @@ func newChatWakeupCommand() *cobra.Command {
 	finish.Flags().Bool("silent", false, "End this wakeup quietly without posting a reply (requires --note)")
 	finish.Flags().String("note", "", "Brief reason for silent dismissal (required with --silent, up to 500 characters)")
 	checkin := &cobra.Command{Use: "checkin <wakeup-id>", Args: cobra.ExactArgs(1), Short: "End a check turn quietly: nothing is sent to the user",
-		Long: "Run this from a turn a check (--every) started, when nothing needs the user's attention yet. The note is shown on the wakeup, this turn's reply is not delivered, and the next check runs on schedule.",
+		Long: "Run this from a turn a check (--every) or a repeating condition (--repeat) started, when nothing needs the user's attention yet. The note is shown on the wakeup, this turn's reply is not delivered, and the wakeup keeps watching.",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			note, _ := cmd.Flags().GetString("note")
 			if strings.TrimSpace(note) == "" {
@@ -233,6 +250,36 @@ func chatWakeupConditionFromFlags(ctx context.Context, cmd *cobra.Command, clien
 	status, _ := cmd.Flags().GetString("status")
 	untilIssue, _ := cmd.Flags().GetString("until-issue")
 	untilIssues, _ := cmd.Flags().GetString("until-issues")
+	enters := splitStatusList(cmd, "enters")
+	leaves := splitStatusList(cmd, "leaves")
+	transitions := len(enters) > 0 || len(leaves) > 0
+	if transitions && (state != "" || status != "") {
+		return nil, fmt.Errorf("use --enters/--leaves or --state/--status, not both")
+	}
+	// watch adds what --until-issue and --until-issues share: transitions,
+	// repeat and the coalescing window.
+	watch := func(c map[string]any) error {
+		if len(enters) > 0 {
+			c["enters"] = enters
+		}
+		if len(leaves) > 0 {
+			c["leaves"] = leaves
+		}
+		if repeat, _ := cmd.Flags().GetBool("repeat"); repeat {
+			c["repeat"] = true
+		}
+		if v, _ := cmd.Flags().GetString("coalesce"); v != "" {
+			d, err := time.ParseDuration(v)
+			if v == "0" {
+				d, err = 0, nil
+			}
+			if err != nil || d < 0 || d%time.Second != 0 {
+				return fmt.Errorf("--coalesce takes a whole-second duration, e.g. 60s, 2m or 0s")
+			}
+			c["coalesce_seconds"] = int64(d / time.Second)
+		}
+		return nil
+	}
 	if untilIssue != "" {
 		id, err := issueID(untilIssue)
 		if err != nil {
@@ -251,8 +298,11 @@ func chatWakeupConditionFromFlags(ctx context.Context, cmd *cobra.Command, clien
 			c["status"] = status
 		case state != "":
 			c["state"] = state
-		default:
+		case !transitions:
 			c["state"] = "done"
+		}
+		if err := watch(c); err != nil {
+			return nil, err
 		}
 		conditions = append(conditions, c)
 	}
@@ -286,8 +336,11 @@ func chatWakeupConditionFromFlags(ctx context.Context, cmd *cobra.Command, clien
 			c["status"] = status
 		case state != "":
 			c["state"] = state
-		default:
+		case !transitions:
 			c["state"] = "ready"
+		}
+		if err := watch(c); err != nil {
+			return nil, err
 		}
 		conditions = append(conditions, c)
 	}
@@ -296,6 +349,13 @@ func chatWakeupConditionFromFlags(ctx context.Context, cmd *cobra.Command, clien
 	}
 	if untilIssue == "" && untilIssues == "" && cmd.Flags().Changed("wake-on-blocked") {
 		return nil, fmt.Errorf("--wake-on-blocked requires --until-issue or --until-issues")
+	}
+	if untilIssue == "" && untilIssues == "" {
+		for _, flag := range []string{"enters", "leaves", "repeat", "coalesce"} {
+			if cmd.Flags().Changed(flag) {
+				return nil, fmt.Errorf("--%s requires --until-issue or --until-issues", flag)
+			}
+		}
 	}
 	stage, _ := cmd.Flags().GetInt32("stage")
 	if v, _ := cmd.Flags().GetString("until-children-done"); v != "" {
@@ -343,6 +403,17 @@ func chatWakeupConditionFromFlags(ctx context.Context, cmd *cobra.Command, clien
 	default:
 		return nil, fmt.Errorf("use one --until-* condition per wakeup")
 	}
+}
+
+func splitStatusList(cmd *cobra.Command, flag string) []string {
+	v, _ := cmd.Flags().GetString(flag)
+	var out []string
+	for _, part := range strings.Split(v, ",") {
+		if key := strings.TrimSpace(part); key != "" {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // parseWakeupPRTarget reads owner/repo#N[:merged|closed|checks], the one-PR
