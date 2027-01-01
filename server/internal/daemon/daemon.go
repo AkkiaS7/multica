@@ -204,11 +204,79 @@ const (
 	// early, so a long interval cannot grow one row or one request without
 	// bound.
 	taskMessageFrameMaxBytes = 32 << 10
-	// taskMessageReportAttempts is how many flushes in a row may fail with a
-	// retryable error before their messages are dropped. Each flush carries
-	// everything the failed ones did, under the same idempotency keys.
-	taskMessageReportAttempts = 3
 )
+
+// taskMessageRetryPolicy bounds how long, how often and how much of a run's
+// transcript the daemon holds back while the server cannot take it. A failed
+// report is retried with the next flush that its backoff allows, carrying
+// everything the failed ones did under the same idempotency keys, so the
+// server stores each message once.
+type taskMessageRetryPolicy struct {
+	// budget is how long a streak of retryable failures is ridden out before
+	// what the server has not taken is dropped. Measured from the first
+	// failure after the last stored report, so it covers a server restart
+	// rather than a number of ticks (which at the 150ms default used to be
+	// gone in under half a second).
+	budget time.Duration
+	// minBackoff and maxBackoff space the attempts within a streak, so a
+	// restarting server is not hit on every tick.
+	minBackoff, maxBackoff time.Duration
+	// maxMessages and maxBytes cap the buffer a streak can build up, checked
+	// on every append while it lasts, so no retry report exceeds them; past
+	// either, the oldest messages are dropped first.
+	maxMessages int
+	maxBytes    int
+}
+
+// defaultTaskMessageRetryPolicy rides out roughly the same outage as the
+// terminal callbacks' defaultTerminalRetrySchedule (about two minutes).
+var defaultTaskMessageRetryPolicy = taskMessageRetryPolicy{
+	budget:      2 * time.Minute,
+	minBackoff:  time.Second,
+	maxBackoff:  10 * time.Second,
+	maxMessages: 2000,
+	maxBytes:    4 << 20,
+}
+
+func (d *Daemon) taskMessageRetryPolicy() taskMessageRetryPolicy {
+	if d.taskMessageRetry != nil {
+		return *d.taskMessageRetry
+	}
+	return defaultTaskMessageRetryPolicy
+}
+
+// nextBackoff doubles the previous backoff within [minBackoff, maxBackoff].
+func (p taskMessageRetryPolicy) nextBackoff(prev time.Duration) time.Duration {
+	if prev <= 0 {
+		return p.minBackoff
+	}
+	return min(2*prev, p.maxBackoff)
+}
+
+// trimOldest drops the oldest messages of buffered until the rest fit the
+// caps, always keeping the newest one. size is buffered's total
+// bufferedTaskMessageBytes; the kept size is returned with it. Dropped entries
+// are zeroed so the backing array no longer holds on to their content.
+func (p taskMessageRetryPolicy) trimOldest(buffered []TaskMessageData, size int) (kept []TaskMessageData, keptSize, dropped int) {
+	for len(buffered) > 1 && (len(buffered) > p.maxMessages || size > p.maxBytes) {
+		size -= bufferedTaskMessageBytes(buffered[0])
+		buffered[0] = TaskMessageData{}
+		buffered = buffered[1:]
+		dropped++
+	}
+	return buffered, size, dropped
+}
+
+// bufferedTaskMessageBytes approximates what a message adds to a report body.
+func bufferedTaskMessageBytes(m TaskMessageData) int {
+	n := len(m.Type) + len(m.Tool) + len(m.CallID) + len(m.Content) + len(m.Output) + len(m.IdempotencyKey)
+	if m.Input != nil {
+		if encoded, err := json.Marshal(m.Input); err == nil {
+			n += len(encoded)
+		}
+	}
+	return n
+}
 
 // clampTaskMessageFlushInterval bounds a server-set interval; a server that
 // sets none (0) leaves the current one in place.
@@ -595,8 +663,10 @@ type repoCacheBackend interface {
 
 // Daemon is the local agent runtime that polls for and executes tasks.
 type Daemon struct {
-	cfg                    Config
-	client                 *Client
+	cfg    Config
+	client *Client
+	// taskMessageRetry overrides defaultTaskMessageRetryPolicy (tests).
+	taskMessageRetry       *taskMessageRetryPolicy
 	repoCache              repoCacheBackend
 	skillCache             *SkillBundleCache
 	warmPool               *agent.WarmSessionPool
@@ -12608,17 +12678,40 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 		go d.runIdleWatchdog(watchdogCtx, idleWindow, d.cfg.AgentToolWatchdog, &lastActivityAt, session.SleepActivity, watchdogToolCount, &idleWatchdogFired, &idleWatchdogThreshold, agentCancel, session.Messages, session.InterruptBackgroundTools, terminalObserved, taskLog)
 	}
 
-	// drainFinished closes after the drain goroutine has flushed the last
-	// message batch, so the result hand-off below can wait for the transcript
-	// tail to be persisted.
+	// drainFinished closes after the drain goroutine has made its first
+	// attempt at the last message batch, so the result hand-off below can wait
+	// for the transcript tail to be persisted. A tail the server could not take
+	// is retried after that within the retry budget, without holding up the
+	// terminal report: the server stores a batch for a task whatever its
+	// status, so a tail that lands after the terminal transition is kept.
 	drainFinished := make(chan struct{})
+	var finishDrain sync.Once
 	go func() {
-		defer close(drainFinished)
+		defer finishDrain.Do(func() { close(drainFinished) })
 		var mu sync.Mutex
 		var pendingContent strings.Builder
 		var pendingType string
 		var pendingAt time.Time
 		var batch []TaskMessageData
+		retry := d.taskMessageRetryPolicy()
+		// While a failing streak lasts (limitBatch), batch is held to the
+		// retry caps on every append, so neither the buffer nor the next
+		// report can outgrow them; batchBytes is its size then.
+		// droppedOverCap counts what the caps pushed out since the last log.
+		var limitBatch bool
+		var batchBytes, droppedOverCap int
+		trimBatchLocked := func() {
+			var dropped int
+			batch, batchBytes, dropped = retry.trimOldest(batch, batchBytes)
+			droppedOverCap += dropped
+		}
+		appendBatchLocked := func(m TaskMessageData) {
+			batch = append(batch, m)
+			if limitBatch {
+				batchBytes += bufferedTaskMessageBytes(m)
+				trimBatchLocked()
+			}
+		}
 		callIDToTool := map[string]string{}
 		// Provider IDs can restart on a same-task retry (for example item_0).
 		// Allocate opaque transcript IDs per execution, including orphan results,
@@ -12645,7 +12738,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				return
 			}
 			s := msgSeq.Add(1)
-			batch = append(batch, TaskMessageData{
+			appendBatchLocked(TaskMessageData{
 				Seq:       int(s),
 				Type:      pendingType,
 				Content:   pendingContent.String(),
@@ -12691,13 +12784,36 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 		// them until done, and the final one waits for it to exit. So these
 		// need no lock.
 		flushInterval := taskMessageFlushInterval
-		failedFlushes := 0
+		// A failing streak starts at the first retryable failure after a
+		// stored report and ends at the next stored report or a rejection
+		// (the server is up). While it lasts, reports wait out retryAt.
+		var failingSince, retryAt time.Time
+		var backoff time.Duration
+		endStreak := func() {
+			failingSince, retryAt, backoff = time.Time{}, time.Time{}, 0
+			mu.Lock()
+			limitBatch, batchBytes = false, 0
+			mu.Unlock()
+		}
+		logDroppedOverCap := func(dropped int) {
+			if dropped > 0 {
+				taskLog.Warn("dropped task messages over the retry buffer limit", "count", dropped)
+			}
+		}
 		flush := func() {
 			mu.Lock()
 			sealPendingLocked()
+			dropped := droppedOverCap
+			droppedOverCap = 0
+			if !failingSince.IsZero() && time.Now().Before(retryAt) {
+				mu.Unlock()
+				logDroppedOverCap(dropped)
+				return
+			}
 			toSend := batch
-			batch = nil
+			batch, batchBytes = nil, 0
 			mu.Unlock()
+			logDroppedOverCap(dropped)
 			if len(toSend) == 0 {
 				return
 			}
@@ -12713,22 +12829,41 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 			next, err := d.client.ReportTaskMessages(sendCtx, taskID, toSend, flushInterval)
 			cancel()
 			if err != nil {
-				failedFlushes++
-				if isTransientError(err) && failedFlushes < taskMessageReportAttempts {
-					// Put them back ahead of anything sealed since: their seqs
-					// are lower, and their keys keep a batch the server did
-					// commit from being stored twice.
-					mu.Lock()
-					batch = append(toSend, batch...)
-					mu.Unlock()
-					taskLog.Debug("failed to report task messages; retrying with the next flush", "error", err, "count", len(toSend))
+				now := time.Now()
+				if !isTransientError(err) {
+					endStreak()
+					taskLog.Warn("dropped task messages the server did not accept", "error", err, "count", len(toSend))
 					return
 				}
-				failedFlushes = 0
-				taskLog.Warn("dropped task messages the server did not accept", "error", err, "count", len(toSend))
+				if failingSince.IsZero() {
+					failingSince = now
+				}
+				backoff = retry.nextBackoff(backoff)
+				retryAt = now.Add(backoff)
+				if now.Sub(failingSince) >= retry.budget {
+					// The streak outlived the budget: drop what this attempt
+					// carried. Later batches still get one attempt each,
+					// spaced by the backoff, until a report is stored.
+					taskLog.Warn("dropped task messages the server did not accept", "error", err, "count", len(toSend), "failing_for", now.Sub(failingSince).Round(time.Millisecond))
+					return
+				}
+				// Put them back ahead of anything sealed since: their seqs
+				// are lower, and their keys keep a batch the server did
+				// commit from being stored twice.
+				mu.Lock()
+				batch = append(toSend, batch...)
+				limitBatch = true
+				batchBytes = 0
+				for _, m := range batch {
+					batchBytes += bufferedTaskMessageBytes(m)
+				}
+				trimBatchLocked()
+				retained := len(batch)
+				mu.Unlock()
+				taskLog.Debug("failed to report task messages; retrying after backoff", "error", err, "retained", retained, "backoff", backoff)
 				return
 			}
-			failedFlushes = 0
+			endStreak()
 			flushInterval = clampTaskMessageFlushInterval(next, flushInterval)
 			taskLog.Debug("reported task messages", "count", len(toSend), "last_seq", toSend[len(toSend)-1].Seq)
 		}
@@ -12775,7 +12910,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				if msg.Type == agent.MessageNotice {
 					mu.Lock()
 					sealPendingLocked()
-					batch = append(batch, TaskMessageData{Seq: int(msgSeq.Add(1)), Type: taskMessageNotice, Content: msg.Content + "\n\n", CreatedAt: time.Now().UTC()})
+					appendBatchLocked(TaskMessageData{Seq: int(msgSeq.Add(1)), Type: taskMessageNotice, Content: msg.Content + "\n\n", CreatedAt: time.Now().UTC()})
 					mu.Unlock()
 					continue
 				}
@@ -12837,7 +12972,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 						callIDToTool[msg.CallID] = msg.Tool
 					}
 					s := msgSeq.Add(1)
-					batch = append(batch, TaskMessageData{
+					appendBatchLocked(TaskMessageData{
 						Seq:       int(s),
 						Type:      "tool_use",
 						CallID:    transcriptCallID(msg.CallID),
@@ -12880,7 +13015,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					}
 					s := msgSeq.Add(1)
 					taskLog.Info("tool_result observed", "seq", s, "tool", toolName, "call_id", msg.CallID)
-					batch = append(batch, TaskMessageData{
+					appendBatchLocked(TaskMessageData{
 						Seq:       int(s),
 						Type:      "tool_result",
 						CallID:    transcriptCallID(msg.CallID),
@@ -12913,7 +13048,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					mu.Lock()
 					sealPendingLocked()
 					s := msgSeq.Add(1)
-					batch = append(batch, TaskMessageData{
+					appendBatchLocked(TaskMessageData{
 						Seq:       int(s),
 						Type:      "error",
 						Content:   msg.Content,
@@ -12933,13 +13068,24 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 		// signalled that the transcript tail was persisted.
 		<-tickerDone
 		flush()
-		mu.Lock()
-		if len(batch) > 0 {
-			// The last flush failed with a retryable error and nothing
-			// follows it.
-			taskLog.Warn("dropped task messages the server did not accept before the run ended", "count", len(batch))
+		tailPending := func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return len(batch) > 0
 		}
-		mu.Unlock()
+		if !tailPending() {
+			return
+		}
+		// The server could not take the tail yet. Hand the result over now
+		// and keep retrying it here; flush drops it once the budget is spent.
+		finishDrain.Do(func() { close(drainFinished) })
+		taskLog.Debug("retrying the transcript tail after the run ended")
+		for tailPending() {
+			if wait := time.Until(retryAt); wait > 0 {
+				time.Sleep(wait)
+			}
+			flush()
+		}
 	}()
 
 	// waitForDrain blocks until the drain goroutine has flushed the transcript

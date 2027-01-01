@@ -208,6 +208,7 @@ func TestExecuteAndDrain_RetriesFailedReportWithSameKeys(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"status":"ok"}`)
 	})
+	d.taskMessageRetry = fastRetry(5 * time.Second)
 	runDrain(t, d, scriptedBackend{
 		messages: []agent.Message{{Type: agent.MessageText, Content: "a"}, {Type: agent.MessageToolUse, Tool: "bash"}},
 		pause:    400 * time.Millisecond,
@@ -261,15 +262,312 @@ func TestExecuteAndDrain_DoesNotRetryRejectedReport(t *testing.T) {
 	}
 }
 
+// fastRetry is a retry policy scaled down so a test can span a whole streak.
+func fastRetry(budget time.Duration) *taskMessageRetryPolicy {
+	return &taskMessageRetryPolicy{
+		budget:      budget,
+		minBackoff:  20 * time.Millisecond,
+		maxBackoff:  50 * time.Millisecond,
+		maxMessages: 1000,
+		maxBytes:    1 << 20,
+	}
+}
+
+// waitUntil polls cond until it holds or the deadline passes.
+func waitUntil(t *testing.T, within time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(within)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal(what)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// storedMessages returns what a server that stored every 2xx batch holds,
+// keyed by idempotency key, failing on a key stored twice.
+func storedMessages(t *testing.T, batches []reportedBatch, stored func(n int) bool) map[string]TaskMessageData {
+	t.Helper()
+	out := map[string]TaskMessageData{}
+	for n, b := range batches {
+		if !stored(n) {
+			continue
+		}
+		for _, m := range b.Messages {
+			if _, dup := out[m.IdempotencyKey]; dup {
+				t.Fatalf("key %s sent again after it was stored", m.IdempotencyKey)
+			}
+			out[m.IdempotencyKey] = m
+		}
+	}
+	return out
+}
+
+// A server restart that outlasts the old three-attempt limit loses nothing:
+// reports back off and are retried until the server is back, within the
+// budget. The outage is counted in failed reports, not wall-clock time.
+func TestExecuteAndDrain_RidesOutOutageWithinBudget(t *testing.T) {
+	t.Parallel()
+	const outageReports = 6
+	d, srv := newBatchServer(t, func(n int, w http.ResponseWriter) {
+		if n < outageReports {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, `{"status":"ok"}`)
+	})
+	d.taskMessageRetry = fastRetry(time.Minute)
+	msgs := make([]agent.Message, 10)
+	for i := range msgs {
+		msgs[i] = agent.Message{Type: agent.MessageToolUse, Tool: fmt.Sprintf("tool-%d", i)}
+	}
+	release := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runDrain(t, d, scriptedBackend{messages: msgs, pause: 10 * time.Millisecond, release: release})
+	}()
+	// Hold the run open until the server is back and has taken everything,
+	// so the whole outage happens mid-run.
+	waitUntil(t, 10*time.Second, "messages never all landed after the outage", func() bool {
+		batches := srv.snapshot()
+		return len(batches) > outageReports && len(storedMessages(t, batches, func(n int) bool { return n >= outageReports })) == len(msgs)
+	})
+	close(release)
+	<-done
+	stored := storedMessages(t, srv.snapshot(), func(n int) bool { return n >= outageReports })
+	if len(stored) != len(msgs) {
+		t.Fatalf("stored %d of %d messages across the outage", len(stored), len(msgs))
+	}
+}
+
+// A run that ends while the server is down hands its result over without
+// waiting for the outage, and its transcript tail still lands afterwards.
+func TestExecuteAndDrain_RetriesTailAfterRunEnds(t *testing.T) {
+	t.Parallel()
+	var up, delivered atomic.Bool
+	d, _ := newBatchServer(t, func(_ int, w http.ResponseWriter) {
+		if !up.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		delivered.Store(true)
+		fmt.Fprint(w, `{"status":"ok"}`)
+	})
+	d.taskMessageRetry = fastRetry(time.Minute)
+	// The server stays down until runDrain has returned, so returning at all
+	// proves the hand-off did not wait for the outage.
+	runDrain(t, d, scriptedBackend{messages: textMessages(1, "tail")})
+	if delivered.Load() {
+		t.Fatal("tail delivered while the server was down")
+	}
+	up.Store(true)
+	waitUntil(t, 5*time.Second, "transcript tail never landed after the server came back", delivered.Load)
+}
+
+// Past the budget, what the server has not taken is dropped and the daemon
+// stops sending it.
 func TestExecuteAndDrain_BoundsReportRetries(t *testing.T) {
 	t.Parallel()
 	d, srv := newBatchServer(t, func(_ int, w http.ResponseWriter) {
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
 	})
-	// One message, then several ticks with nothing new.
-	runDrain(t, d, scriptedBackend{messages: textMessages(1, "a"), pause: 900 * time.Millisecond})
-	if got := len(srv.snapshot()); got != taskMessageReportAttempts {
-		t.Fatalf("sent the failing batch %d times, want %d", got, taskMessageReportAttempts)
+	const budget = 300 * time.Millisecond
+	d.taskMessageRetry = fastRetry(budget)
+	runDrain(t, d, scriptedBackend{messages: textMessages(1, "a"), pause: 100 * time.Millisecond})
+
+	time.Sleep(budget + 200*time.Millisecond)
+	settled := len(srv.snapshot())
+	time.Sleep(300 * time.Millisecond)
+	batches := srv.snapshot()
+	if len(batches) != settled {
+		t.Fatalf("still sending after the budget: %d reports, then %d", settled, len(batches))
+	}
+	// Backoff spaces the attempts: far fewer than one per 150ms tick would be
+	// impossible to tell apart, so only bound it from both sides.
+	if maxAttempts := int(budget/(20*time.Millisecond)) + 2; len(batches) < 3 || len(batches) > maxAttempts {
+		t.Fatalf("sent the failing batch %d times, want between 3 and %d", len(batches), maxAttempts)
+	}
+	key := batches[0].Messages[0].IdempotencyKey
+	for _, b := range batches {
+		if len(b.Messages) != 1 || b.Messages[0].IdempotencyKey != key {
+			t.Fatalf("retry carried %+v, want the one message under key %s", b.Messages, key)
+		}
+	}
+}
+
+// gatedBackend sends first, waits for gate, sends rest, then holds the run
+// open until release.
+type gatedBackend struct {
+	first               agent.Message
+	rest                []agent.Message
+	gate, sent, release chan struct{}
+}
+
+func (b gatedBackend) Execute(ctx context.Context, _ string, _ agent.ExecOptions) (*agent.Session, error) {
+	msgCh := make(chan agent.Message)
+	resCh := make(chan agent.Result, 1)
+	go func() {
+		defer close(resCh)
+		defer close(msgCh)
+		msgCh <- b.first
+		<-b.gate
+		for _, m := range b.rest {
+			msgCh <- m
+		}
+		close(b.sent)
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+		}
+		resCh <- agent.Result{Status: "completed", Output: "done"}
+	}()
+	return &agent.Session{Messages: msgCh, Result: resCh}, nil
+}
+
+// Messages that arrive while a failed report waits out its backoff are held
+// to the caps as they come: the first report after the server is back carries
+// only the newest messages that fit, whichever cap binds.
+func TestExecuteAndDrain_CapsRetryBufferDuringBackoff(t *testing.T) {
+	t.Parallel()
+	output := strings.Repeat("o", 1000)
+	for _, tc := range []struct {
+		name        string
+		maxMessages int
+		maxBytes    int
+		want        int
+	}{
+		{"message cap", 3, 1 << 20, 3},
+		{"byte cap", 1000, 2500, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var up atomic.Bool
+			var mu sync.Mutex
+			firstOK := -1
+			d, srv := newBatchServer(t, func(n int, w http.ResponseWriter) {
+				if !up.Load() {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				mu.Lock()
+				if firstOK < 0 {
+					firstOK = n
+				}
+				mu.Unlock()
+				fmt.Fprint(w, `{"status":"ok"}`)
+			})
+			d.taskMessageRetry = &taskMessageRetryPolicy{
+				budget:      time.Minute,
+				minBackoff:  50 * time.Millisecond,
+				maxBackoff:  100 * time.Millisecond,
+				maxMessages: tc.maxMessages,
+				maxBytes:    tc.maxBytes,
+			}
+			msgs := make([]agent.Message, 10)
+			for i := range msgs {
+				msgs[i] = agent.Message{Type: agent.MessageToolResult, Tool: "bash", Output: output}
+			}
+			backend := gatedBackend{first: msgs[0], rest: msgs[1:], gate: make(chan struct{}), sent: make(chan struct{}), release: make(chan struct{})}
+			release, done := backend.release, make(chan struct{})
+			go func() {
+				defer close(done)
+				runDrain(t, d, backend)
+			}()
+			// The first visible output fails at once; the rest arrives while
+			// that report backs off.
+			<-srv.arrived
+			close(backend.gate)
+			<-backend.sent
+			failed := srv.snapshot()
+			if len(failed) == 0 {
+				t.Fatal("no report failed before the server came back")
+			}
+			for _, b := range failed {
+				if len(b.Messages) > tc.want {
+					t.Fatalf("a retry carried %d messages, over the cap of %d", len(b.Messages), tc.want)
+				}
+			}
+			up.Store(true)
+			waitUntil(t, 5*time.Second, "no report after the server came back", func() bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return firstOK >= 0
+			})
+			close(release)
+			<-done
+
+			batches := srv.snapshot()
+			mu.Lock()
+			recovered := batches[firstOK].Messages
+			mu.Unlock()
+			if len(recovered) != tc.want {
+				t.Fatalf("first report after recovery has %d messages, want the newest %d", len(recovered), tc.want)
+			}
+			maxSeq := 0
+			for _, b := range batches {
+				for _, m := range b.Messages {
+					maxSeq = max(maxSeq, m.Seq)
+				}
+			}
+			for i, m := range recovered {
+				if want := maxSeq - tc.want + 1 + i; m.Seq != want {
+					t.Fatalf("recovered seqs end with %d at index %d, want the newest %d ending at %d", m.Seq, i, tc.want, maxSeq)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskMessageRetryPolicyTrimOldest(t *testing.T) {
+	p := taskMessageRetryPolicy{maxMessages: 3, maxBytes: 100}
+	text := func(n int) TaskMessageData { return TaskMessageData{Content: strings.Repeat("x", n)} }
+	size := func(buf []TaskMessageData) int {
+		n := 0
+		for _, m := range buf {
+			n += bufferedTaskMessageBytes(m)
+		}
+		return n
+	}
+	for _, tc := range []struct {
+		name     string
+		buffered []TaskMessageData
+		want     int
+	}{
+		{"empty", nil, 0},
+		{"within caps", []TaskMessageData{text(10), text(10), text(10)}, 0},
+		{"over count", []TaskMessageData{text(1), text(1), text(1), text(1), text(1)}, 2},
+		{"over bytes", []TaskMessageData{text(60), text(30), text(30)}, 1},
+		{"input counts", []TaskMessageData{{Input: map[string]any{"k": strings.Repeat("y", 80)}}, text(30)}, 1},
+		{"newest always kept", []TaskMessageData{text(10), text(500)}, 1},
+	} {
+		backing := tc.buffered
+		kept, keptSize, dropped := p.trimOldest(tc.buffered, size(tc.buffered))
+		if dropped != tc.want || len(kept) != len(backing)-tc.want || keptSize != size(kept) {
+			t.Errorf("%s: dropped %d, kept %d (size %d); want %d dropped and the size of what is kept (%d)", tc.name, dropped, len(kept), keptSize, tc.want, size(kept))
+		}
+		for i := range dropped {
+			if backing[i].Content != "" || backing[i].Input != nil {
+				t.Errorf("%s: dropped entry %d still holds its content", tc.name, i)
+			}
+		}
+	}
+}
+
+func TestTaskMessageRetryPolicyBackoff(t *testing.T) {
+	p := taskMessageRetryPolicy{minBackoff: time.Second, maxBackoff: 10 * time.Second}
+	var got []time.Duration
+	var b time.Duration
+	for range 6 {
+		b = p.nextBackoff(b)
+		got = append(got, b)
+	}
+	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 10 * time.Second, 10 * time.Second}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("backoff = %v, want %v", got, want)
+		}
 	}
 }
 
