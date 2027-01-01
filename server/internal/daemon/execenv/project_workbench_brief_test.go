@@ -31,6 +31,7 @@ func TestWriteWorkflowChatIncludesProjectLeadContractOnlyForProjectMainChat(t *t
 		"multica project edit-description",
 		"mention://issue/",
 		"multica chat wakeup create",
+		"--until-issue <id> --state ready --wake-on-blocked",
 		"multica project checkin-silent",
 		`multica chat search "<keywords>"`,
 		`multica chat history --around <message_id>`,
