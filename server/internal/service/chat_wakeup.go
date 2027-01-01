@@ -353,7 +353,21 @@ func (s *ChatWakeupService) Create(ctx context.Context, task db.AgentTaskQueue, 
 // baseline records a checks condition's current result, so the wakeup fires on
 // the next finished run instead of the one the agent is about to replace.
 func (s *ChatWakeupService) baseline(ctx context.Context, tx pgx.Tx, qtx *db.Queries, w db.ChatWakeup) (db.ChatWakeup, error) {
-	if w.Kind != "condition" || !chatConditionFiresOnChange(w.Condition) {
+	if w.Kind != "condition" {
+		return w, nil
+	}
+	if c, ok := chatWatchCondition(w.Condition); ok {
+		state, err := baselineChatWatch(ctx, tx, qtx, w, c)
+		if err != nil {
+			return w, err
+		}
+		if err := qtx.SetChatWakeupEvaluation(ctx, db.SetChatWakeupEvaluationParams{ID: w.ID, ConditionState: state, NextEvalAt: w.NextEvalAt}); err != nil {
+			return w, err
+		}
+		w.ConditionState = state
+		return w, nil
+	}
+	if !chatConditionFiresOnChange(w.Condition) {
 		return w, nil
 	}
 	met, fingerprint, _, err := s.evaluateChatCondition(ctx, tx, qtx, w)
@@ -696,8 +710,8 @@ func (s *ChatWakeupService) CheckIn(ctx context.Context, task db.AgentTaskQueue,
 	if err != nil {
 		return db.ChatWakeup{}, err
 	}
-	if w.Kind != "check" {
-		return db.ChatWakeup{}, chatWakeupInputError("only a check (--every) can check in; reply to the user instead")
+	if w.Kind != "check" && !chatWatchRepeats(w.Condition) {
+		return db.ChatWakeup{}, chatWakeupInputError("only a check (--every) or a repeating condition (--repeat) can check in; reply to the user instead")
 	}
 	if w.LastTaskID != task.ID && w.LastTaskID != chatInputOwnerID(task) {
 		return db.ChatWakeup{}, chatWakeupInputError("check in only from the turn this wakeup started")
@@ -771,6 +785,12 @@ type chatWakeupDecision struct {
 	snapshot db.ChatWakeup
 	// retry re-runs an ended wakeup's failed turn at the person's request.
 	retry bool
+	// watchState is a watch's memory once this wake's turn is enqueued;
+	// watchLast ends a repeating watch with this wake.
+	watchState *string
+	watchLast  bool
+	// endReason ends the wakeup without a turn.
+	endReason string
 }
 
 // Why a wakeup ended without a turn, shown to the person.
@@ -822,6 +842,10 @@ func (s *ChatWakeupService) process(ctx context.Context, id pgtype.UUID) (pgtype
 	}
 	if err != nil || decision == nil {
 		return locked.UpdatedAt, err
+	}
+	if decision.endReason != "" {
+		_, err := s.end(ctx, locked.ChatSessionID, locked.ID, "fired", decision.endReason)
+		return decision.snapshot.UpdatedAt, err
 	}
 	// Condition evaluation can itself change updated_at. After commit, use
 	// the same snapshot for dispatch and any backoff.
@@ -889,6 +913,9 @@ func (s *ChatWakeupService) decide(ctx context.Context, tx pgx.Tx, qtx *db.Queri
 	}
 	if w.Kind == "check" {
 		return &chatWakeupDecision{reason: ChatWakeupReasonCheck, snapshot: w}, nil
+	}
+	if c, ok := chatWatchCondition(w.Condition); ok {
+		return s.decideChatWatch(ctx, tx, qtx, w, c, now)
 	}
 	met, fingerprint, observed, err := s.evaluateChatCondition(ctx, tx, qtx, w)
 	var pending errChatConditionPending
@@ -1390,6 +1417,9 @@ func (s *ChatWakeupService) fire(ctx context.Context, d chatWakeupDecision) (db.
 		return db.ChatWakeup{}, err
 	}
 	content := s.turnInput(ctx, w, d.reason, d.observed, d.retry)
+	if !d.retry && d.reason != ChatWakeupReasonExpired {
+		content += describeChatWatchTurn(w, d.watchLast)
+	}
 	var task db.AgentTaskQueue
 	var fired db.ChatWakeup
 	err = s.inTx(ctx, func(_ pgx.Tx, qtx *db.Queries) error {
@@ -1418,20 +1448,31 @@ func (s *ChatWakeupService) fire(ctx context.Context, d chatWakeupDecision) (db.
 		}
 		endStatus, endReason := "", ""
 		next := s.clock()
-		switch d.reason {
-		case ChatWakeupReasonExpired:
+		switch {
+		case d.reason == ChatWakeupReasonExpired:
 			endStatus, endReason = "expired", "expired"
-		case ChatWakeupReasonCheck:
+		case d.reason == ChatWakeupReasonCheck:
 			next = next.Add(time.Duration(current.IntervalSeconds.Int64) * time.Second)
+			if next.After(current.ExpiresAt.Time) {
+				next = current.ExpiresAt.Time
+			}
+		case chatWatchRepeats(current.Condition) && !d.watchLast:
+			// A repeating watch stays active and looks again after this turn.
+			next = next.Add(chatWakeupPollInterval)
 			if next.After(current.ExpiresAt.Time) {
 				next = current.ExpiresAt.Time
 			}
 		default:
 			endStatus, endReason = "fired", d.reason
 		}
+		state := pgtype.Text{}
+		if d.watchState != nil {
+			state = pgtype.Text{String: *d.watchState, Valid: true}
+		}
 		fired, err = qtx.RecordChatWakeupFire(ctx, db.RecordChatWakeupFireParams{
 			ID: current.ID, TaskID: task.ID, EndStatus: endStatus, EndReason: endReason,
-			NextEvalAt: pgtype.Timestamptz{Time: next, Valid: true},
+			NextEvalAt:     pgtype.Timestamptz{Time: next, Valid: true},
+			ConditionState: state,
 		})
 		return err
 	})

@@ -106,9 +106,11 @@ WHERE id = @id AND status = 'active' AND updated_at = @expected_updated_at;
 
 -- name: RecordChatWakeupFire :one
 -- One turn was started for this wakeup. A one-shot wakeup ends here; a check
--- stays active and is next evaluated at next_eval_at.
+-- or a repeating watch stays active and is next evaluated at next_eval_at. A
+-- watch also stores what it reported (condition_state), in the same write.
 UPDATE chat_wakeup
 SET last_task_id = @task_id,
+    condition_state = COALESCE(sqlc.narg(condition_state)::text, condition_state),
     last_fired_at = now(),
     check_count = check_count + CASE WHEN kind = 'check' AND @end_status::text = '' THEN 1 ELSE 0 END,
     status = CASE WHEN @end_status::text = '' THEN status ELSE @end_status::text END,
@@ -185,7 +187,7 @@ SET last_check_note = @note,
     last_checked_at = now(),
     last_checkin_task_id = @task_id,
     updated_at = now()
-WHERE id = @id AND kind = 'check' AND status = 'active'
+WHERE id = @id AND kind IN ('check', 'condition') AND status = 'active'
   AND last_task_id = @expected_last_task_id
 RETURNING *;
 

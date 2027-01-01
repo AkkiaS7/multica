@@ -33,9 +33,24 @@ type ChatWakeupCondition struct {
 	// issue / issues: also wake early once a watched issue is blocked or
 	// awaiting_decision while the target is not reached yet.
 	WakeOnBlocked bool `json:"wake_on_blocked,omitempty"`
-	// issue / issues: ready | done | ended | in_review | blocked, or Status for one status key.
+	// issue / issues: ready | done | ended | in_review | blocked | settled, or
+	// Status for one status key.
 	State  string `json:"state,omitempty"`
 	Status string `json:"status,omitempty"`
+	// issue / issues, instead of State or Status: wake when a watched issue
+	// enters one of Enters, or moves out of one of Leaves into a status
+	// outside it. Both can be given.
+	Enters []string `json:"enters,omitempty"`
+	Leaves []string `json:"leaves,omitempty"`
+	// issue / issues: after a wake the wakeup stays active and wakes again on
+	// the next change, until every watched issue is done or closed, or it
+	// expires.
+	Repeat bool `json:"repeat,omitempty"`
+	// issue / issues: changes within this many seconds of the first one wake
+	// once, reporting the final status and the statuses passed through. The
+	// server stores it for settled, enters/leaves and repeat waits (default
+	// chatWakeupDefaultCoalesce); 0 wakes at once.
+	CoalesceSeconds *int32 `json:"coalesce_seconds,omitempty"`
 	// children_done: this stage and earlier ones; every sub-issue when omitted.
 	Stage *int32 `json:"stage,omitempty"`
 	// pull_request: owner/name, number and merged | closed | checks_finished.
@@ -50,7 +65,15 @@ type ChatWakeupCondition struct {
 	Since      string `json:"since,omitempty"`       // display
 }
 
-const chatWakeupMaxWatchedIssues = 50
+const (
+	chatWakeupMaxWatchedIssues = 50
+	chatWakeupMaxStatusList    = 20
+	chatWakeupDefaultCoalesce  = 60
+	chatWakeupMaxCoalesce      = 600
+)
+
+// chatWakeupIssueStates are the State values an issue or issues condition takes.
+var chatWakeupIssueStates = []string{"ready", "done", "ended", "in_review", "blocked", "settled"}
 
 // ChatWakeupIssueProgress describes live status of one watched issue for UI display.
 type ChatWakeupIssueProgress struct {
@@ -208,24 +231,8 @@ func (s *ChatWakeupService) normalizeChatCondition(ctx context.Context, tx pgx.T
 			return nil, err
 		}
 		out = ChatWakeupCondition{Type: c.Type, IssueID: util.UUIDToString(id), Identifier: identifier, WakeOnBlocked: c.WakeOnBlocked}
-		switch {
-		case c.Status != "" && c.State != "":
-			return nil, badChatCondition("use state or status, not both")
-		case c.Status != "":
-			if !issuestatus.IsBuiltIn(c.Status) {
-				var ok bool
-				if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM issue_status WHERE workspace_id=$1 AND key=$2)", workspaceID, c.Status).Scan(&ok); err != nil {
-					return nil, err
-				}
-				if !ok {
-					return nil, badChatCondition("unknown status")
-				}
-			}
-			out.Status = c.Status
-		case slices.Contains([]string{"ready", "done", "ended", "in_review", "blocked"}, c.State):
-			out.State = c.State
-		default:
-			return nil, badChatCondition("state must be ready, done, ended, in_review or blocked, or pass a status key")
+		if err := normalizeChatIssueTarget(ctx, tx, workspaceID, c, &out, ""); err != nil {
+			return nil, err
 		}
 	case "issues":
 		if len(c.IssueIDs) == 0 {
@@ -264,28 +271,13 @@ func (s *ChatWakeupService) normalizeChatCondition(ctx context.Context, tx pgx.T
 			Identifiers:   identifiers,
 			WakeOnBlocked: c.WakeOnBlocked,
 		}
-		switch {
-		case c.Status != "" && c.State != "":
-			return nil, badChatCondition("use state or status, not both")
-		case c.Status != "":
-			if !issuestatus.IsBuiltIn(c.Status) {
-				var ok bool
-				if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM issue_status WHERE workspace_id=$1 AND key=$2)", workspaceID, c.Status).Scan(&ok); err != nil {
-					return nil, err
-				}
-				if !ok {
-					return nil, badChatCondition("unknown status")
-				}
-			}
-			out.Status = c.Status
-		case c.State == "":
-			out.State = "ready"
-		case slices.Contains([]string{"ready", "done", "ended", "in_review", "blocked"}, c.State):
-			out.State = c.State
-		default:
-			return nil, badChatCondition("state must be ready, done, ended, in_review or blocked, or pass a status key")
+		if err := normalizeChatIssueTarget(ctx, tx, workspaceID, c, &out, "ready"); err != nil {
+			return nil, err
 		}
 	case "children_done":
+		if c.watches() {
+			return nil, badChatCondition("repeat, coalesce_seconds, enters and leaves apply to issue and issues conditions")
+		}
 		id, identifier, err := issueRef()
 		if err != nil {
 			return nil, err
@@ -295,6 +287,9 @@ func (s *ChatWakeupService) normalizeChatCondition(ctx context.Context, tx pgx.T
 		}
 		out = ChatWakeupCondition{Type: c.Type, IssueID: util.UUIDToString(id), Identifier: identifier, Stage: c.Stage}
 	case "pull_request":
+		if c.watches() {
+			return nil, badChatCondition("repeat, coalesce_seconds, enters and leaves apply to issue and issues conditions")
+		}
 		switch c.Event {
 		case "merged", "closed":
 		case "checks_finished":
@@ -314,6 +309,9 @@ func (s *ChatWakeupService) normalizeChatCondition(ctx context.Context, tx pgx.T
 		}
 		out = ChatWakeupCondition{Type: c.Type, Repo: repo, Number: c.Number, Event: c.Event}
 	case "run":
+		if c.watches() {
+			return nil, badChatCondition("repeat, coalesce_seconds, enters and leaves apply to issue and issues conditions")
+		}
 		id, err := util.ParseUUID(c.TaskID)
 		if err != nil {
 			return nil, badChatCondition("task_id must be a UUID")
@@ -327,6 +325,9 @@ func (s *ChatWakeupService) normalizeChatCondition(ctx context.Context, tx pgx.T
 		}
 		out = ChatWakeupCondition{Type: c.Type, TaskID: util.UUIDToString(id)}
 	case "issue_reply":
+		if c.watches() {
+			return nil, badChatCondition("repeat, coalesce_seconds, enters and leaves apply to issue and issues conditions")
+		}
 		id, identifier, err := issueRef()
 		if err != nil {
 			return nil, err
@@ -352,6 +353,84 @@ func (s *ChatWakeupService) normalizeChatCondition(ctx context.Context, tx pgx.T
 	}
 	normalized, _ := json.Marshal(out)
 	return normalized, nil
+}
+
+// normalizeChatIssueTarget reads what an issue or issues condition waits for:
+// a state, one status, or statuses to enter or leave, plus how it repeats and
+// coalesces. defaultState applies when none is given.
+func normalizeChatIssueTarget(ctx context.Context, tx pgx.Tx, workspaceID pgtype.UUID, c ChatWakeupCondition, out *ChatWakeupCondition, defaultState string) error {
+	knownStatus := func(key string) error {
+		if issuestatus.IsBuiltIn(key) {
+			return nil
+		}
+		var ok bool
+		if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM issue_status WHERE workspace_id=$1 AND key=$2)", workspaceID, key).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return badChatCondition(fmt.Sprintf("unknown status %q", key))
+		}
+		return nil
+	}
+	statusList := func(name string, keys []string) ([]string, error) {
+		out := make([]string, 0, len(keys))
+		for _, raw := range keys {
+			key := strings.TrimSpace(raw)
+			if key == "" || slices.Contains(out, key) {
+				continue
+			}
+			if err := knownStatus(key); err != nil {
+				return nil, err
+			}
+			out = append(out, key)
+		}
+		if len(out) > chatWakeupMaxStatusList {
+			return nil, badChatCondition(fmt.Sprintf("%s is limited to %d statuses", name, chatWakeupMaxStatusList))
+		}
+		return out, nil
+	}
+	transitions := len(c.Enters) > 0 || len(c.Leaves) > 0
+	switch {
+	case c.Status != "" && c.State != "":
+		return badChatCondition("use state or status, not both")
+	case transitions && (c.Status != "" || c.State != ""):
+		return badChatCondition("use enters/leaves or a state/status, not both")
+	case transitions:
+		var err error
+		if out.Enters, err = statusList("enters", c.Enters); err != nil {
+			return err
+		}
+		if out.Leaves, err = statusList("leaves", c.Leaves); err != nil {
+			return err
+		}
+		if len(out.Enters) == 0 && len(out.Leaves) == 0 {
+			return badChatCondition("enters or leaves must name a status")
+		}
+	case c.Status != "":
+		if err := knownStatus(c.Status); err != nil {
+			if errors.Is(err, ErrChatWakeupInput) {
+				return badChatCondition("unknown status")
+			}
+			return err
+		}
+		out.Status = c.Status
+	case c.State == "" && defaultState != "":
+		out.State = defaultState
+	case slices.Contains(chatWakeupIssueStates, c.State):
+		out.State = c.State
+	default:
+		return badChatCondition("state must be ready, done, ended, in_review, blocked or settled, or pass a status key or enters/leaves")
+	}
+	out.Repeat = c.Repeat
+	if c.CoalesceSeconds != nil && (*c.CoalesceSeconds < 0 || *c.CoalesceSeconds > chatWakeupMaxCoalesce) {
+		return badChatCondition(fmt.Sprintf("coalesce_seconds must be between 0 and %d", chatWakeupMaxCoalesce))
+	}
+	out.CoalesceSeconds = c.CoalesceSeconds
+	if out.watches() && out.CoalesceSeconds == nil {
+		window := int32(chatWakeupDefaultCoalesce)
+		out.CoalesceSeconds = &window
+	}
+	return nil
 }
 
 // chatConditionFiresOnChange reports whether facts already true at creation
@@ -383,7 +462,7 @@ func (s *ChatWakeupService) evaluateChatCondition(ctx context.Context, tx pgx.Tx
 		observed := map[string]any{"issue": c.Identifier, "status": status}
 		// Stored single-issue conditions always carry a state or a status
 		// key, so the shared matcher's empty-state default never applies.
-		met, err := chatConditionStatusMatches(ctx, q, w.WorkspaceID, status, c.State, c.Status)
+		met, err := c.statusMatches(ctx, q, w.WorkspaceID, status)
 		if err != nil {
 			return false, "", nil, err
 		}
@@ -456,7 +535,7 @@ func (s *ChatWakeupService) evaluateChatCondition(ctx context.Context, tx pgx.Tx
 				})
 				continue
 			}
-			satisfied, err := chatConditionStatusMatches(ctx, q, w.WorkspaceID, row.status, c.State, c.Status)
+			satisfied, err := c.statusMatches(ctx, q, w.WorkspaceID, row.status)
 			if err != nil {
 				return false, "", nil, err
 			}
@@ -572,13 +651,18 @@ func describeChatCondition(raw []byte) string {
 	switch c.Type {
 	case "issue":
 		desc := fmt.Sprintf("%s is %s", c.Identifier, strings.ReplaceAll(c.State, "_", " "))
-		if c.Status != "" {
+		switch {
+		case c.Status != "":
 			desc = fmt.Sprintf("%s reaches status %s", c.Identifier, c.Status)
+		case c.State == "settled":
+			desc = fmt.Sprintf("%s settles (leaves backlog, todo and in_progress, or stays in_progress with nobody working on it)", c.Identifier)
+		case len(c.Enters) > 0 || len(c.Leaves) > 0:
+			desc = fmt.Sprintf("%s %s", c.Identifier, describeChatTransitions(c))
 		}
 		if c.WakeOnBlocked {
-			return desc + " (or it becomes blocked)"
+			desc += " (or it becomes blocked)"
 		}
-		return desc
+		return desc + describeChatWatchTiming(c)
 	case "issues":
 		target := strings.ReplaceAll(c.State, "_", " ")
 		if c.Status != "" {
@@ -587,10 +671,17 @@ func describeChatCondition(raw []byte) string {
 			target = "in review, done, or closed"
 		}
 		list := strings.Join(c.Identifiers, ", ")
-		if c.WakeOnBlocked {
-			return fmt.Sprintf("all %d issues (%s) are %s (or any becomes blocked)", len(c.IssueIDs), list, target)
+		desc := fmt.Sprintf("all %d issues (%s) are %s", len(c.IssueIDs), list, target)
+		switch {
+		case c.State == "settled":
+			desc = fmt.Sprintf("any of %d issues (%s) settles (leaves backlog, todo and in_progress, or stays in_progress with nobody working on it)", len(c.IssueIDs), list)
+		case len(c.Enters) > 0 || len(c.Leaves) > 0:
+			desc = fmt.Sprintf("any of %d issues (%s) %s", len(c.IssueIDs), list, describeChatTransitions(c))
 		}
-		return fmt.Sprintf("all %d issues (%s) are %s", len(c.IssueIDs), list, target)
+		if c.WakeOnBlocked {
+			desc += " (or any becomes blocked)"
+		}
+		return desc + describeChatWatchTiming(c)
 	case "children_done":
 		if c.Stage != nil {
 			return fmt.Sprintf("the sub-issues of %s up to stage %d are closed", c.Identifier, *c.Stage)
@@ -608,6 +699,31 @@ func describeChatCondition(raw []byte) string {
 		return fmt.Sprintf("a person replies on %s", c.Identifier)
 	}
 	return c.Type
+}
+
+func describeChatTransitions(c ChatWakeupCondition) string {
+	var parts []string
+	if len(c.Enters) > 0 {
+		parts = append(parts, "enters "+strings.Join(c.Enters, " or "))
+	}
+	if len(c.Leaves) > 0 {
+		parts = append(parts, "leaves "+strings.Join(c.Leaves, " or "))
+	}
+	return strings.Join(parts, ", or ")
+}
+
+func describeChatWatchTiming(c ChatWakeupCondition) string {
+	var parts []string
+	if c.Repeat {
+		parts = append(parts, "repeats until every watched issue is done or closed")
+	}
+	if c.CoalesceSeconds != nil && *c.CoalesceSeconds > 0 {
+		parts = append(parts, fmt.Sprintf("changes within %ds wake once", *c.CoalesceSeconds))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "; " + strings.Join(parts, "; ")
 }
 
 // chatIssueStatusBlocked reports the statuses that wake an issue or issues
@@ -640,9 +756,29 @@ func chatConditionStatusMatches(
 		return category == "done" || category == "closed", nil
 	case "in_review", "blocked":
 		return status == state, nil
+	case "settled":
+		// The status alone: an in_progress issue counts once nobody works on
+		// it, which only the watch evaluation reads (chat_wakeup_watch.go).
+		return !chatIssueStatusInMotion(status), nil
 	default:
 		return false, nil
 	}
+}
+
+// statusMatches reports whether one watched issue's status is what the
+// condition waits for. Leaving a status is a change, not a status, so a
+// leaves-only condition never matches a status by itself.
+func (c ChatWakeupCondition) statusMatches(ctx context.Context, q *db.Queries, workspaceID pgtype.UUID, status string) (bool, error) {
+	if len(c.Enters) > 0 || len(c.Leaves) > 0 {
+		return slices.Contains(c.Enters, status), nil
+	}
+	return chatConditionStatusMatches(ctx, q, workspaceID, status, c.State, c.Status)
+}
+
+// chatIssueStatusInMotion reports the statuses a settled wait does not count
+// as settled by themselves: work not started yet, or under way.
+func chatIssueStatusInMotion(status string) bool {
+	return status == "backlog" || status == "todo" || status == "in_progress"
 }
 
 // ComputeChatWakeupProgress returns live readiness progress for an active
@@ -769,7 +905,7 @@ func (s *ChatWakeupService) ComputeChatWakeupProgress(
 			})
 			continue
 		}
-		satisfied, err := chatConditionStatusMatches(ctx, s.Tasks.Queries, workspaceID, r.status, c.State, c.Status)
+		satisfied, err := c.statusMatches(ctx, s.Tasks.Queries, workspaceID, r.status)
 		if err != nil {
 			return nil, err
 		}
