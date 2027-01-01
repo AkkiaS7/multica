@@ -2,11 +2,15 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"math"
 	"net/http"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/multica-ai/multica/server/internal/events"
 	obsmetrics "github.com/multica-ai/multica/server/internal/metrics"
 	"github.com/multica-ai/multica/server/internal/service"
@@ -223,4 +227,153 @@ func TestQuotaRefusalUsageRefreshAndRollup(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].InputTokens != 42 {
 		t.Fatalf("real usage must win over a refusal flag, got %+v, err=%v", rows, err)
 	}
+}
+
+// commitFaultStarter wraps the handler's transactions so a test can make the
+// next commit fail, either without committing (the write is lost) or after
+// committing (the write landed but the caller never learned it).
+type commitFaultStarter struct {
+	inner txStarter
+	mode  *atomic.Value // "", "lost" or "committed"
+}
+
+type commitFaultTx struct {
+	pgx.Tx
+	mode *atomic.Value
+}
+
+func (s commitFaultStarter) Begin(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.inner.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return commitFaultTx{Tx: tx, mode: s.mode}, nil
+}
+
+func (tx commitFaultTx) Commit(ctx context.Context) error {
+	switch mode, _ := tx.mode.Swap("").(string); mode {
+	case "lost":
+		_ = tx.Tx.Rollback(ctx)
+		return errors.New("injected: commit lost")
+	case "committed":
+		if err := tx.Tx.Commit(ctx); err != nil {
+			return err
+		}
+		return errors.New("injected: commit outcome unknown")
+	}
+	return tx.Tx.Commit(ctx)
+}
+
+// A terminal usage report meters at most once, whatever fails between writing
+// the row and metering it: a failure that leaves no claim answers 5xx so the
+// daemon's replay meters once, and a claim that committed without the caller
+// knowing is never metered again — under-counting once beats double-counting.
+func TestReportTaskUsageTerminalFailuresMeterAtMostOnce(t *testing.T) {
+	entry := TaskUsagePayload{Provider: "anthropic", Model: "claude-opus-5", InputTokens: 100, OutputTokens: 50}
+	setup := func(t *testing.T) (h Handler, m *obsmetrics.BusinessMetrics, taskID string, report func(snapshot bool, want int)) {
+		t.Helper()
+		agentID := dbfx.Agent(t, "terminal failure agent", testRuntimeID)
+		taskID = dbfx.Task(t, agentID, testutil.Cols{"issue_id": dbfx.Issue(t, "terminal failure"), "runtime_id": testRuntimeID, "status": "running"})
+		h = *testHandler
+		h.Bus = events.New()
+		h.TaskService = service.NewTaskService(h.Queries, testPool, h.Hub, h.Bus)
+		m = obsmetrics.NewBusinessMetrics()
+		h.TaskService.Metrics = m
+		path := "/api/daemon/tasks/" + taskID + "/usage"
+		report = func(snapshot bool, want int) {
+			t.Helper()
+			body := map[string]any{"usage": []TaskUsagePayload{entry}}
+			if snapshot {
+				body["snapshot"] = true
+			}
+			testutil.Call(t, h.ReportTaskUsage, withURLParam(newOwnerDaemonRequest(http.MethodPost, path, body), "taskId", taskID)).Want(want)
+		}
+		return h, m, taskID, report
+	}
+	metered := func(t *testing.T, m *obsmetrics.BusinessMetrics) float64 {
+		t.Helper()
+		return counterValue(t, m, "multica_llm_tokens_total")
+	}
+
+	t.Run("claim fails", func(t *testing.T) {
+		_, m, taskID, report := setup(t)
+		// Fail only this fixture's claim: the upsert never names the column,
+		// so the trigger cannot fire for it or for other tests' rows.
+		suffix := strings.ReplaceAll(taskID, "-", "")
+		fn, trigger := "test_fail_claim_"+suffix, "test_fail_claim_"+suffix
+		dbfx.Exec(t, `CREATE FUNCTION `+fn+`() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'injected claim failure'; END $$`)
+		dropTrigger := func() {
+			dbfx.Exec(t, `DROP TRIGGER IF EXISTS `+trigger+` ON task_usage`)
+			dbfx.Exec(t, `DROP FUNCTION IF EXISTS `+fn+`()`)
+		}
+		t.Cleanup(dropTrigger)
+		dbfx.Exec(t, `CREATE TRIGGER `+trigger+` BEFORE UPDATE OF terminal_metered_at ON task_usage
+			FOR EACH ROW WHEN (NEW.task_id = '`+taskID+`'::uuid) EXECUTE FUNCTION `+fn+`()`)
+
+		// The row already exists from a snapshot, so the terminal upsert
+		// succeeds and only the claim after it fails.
+		report(true, http.StatusOK)
+		report(false, http.StatusInternalServerError)
+		if got := metered(t, m); got != 0 {
+			t.Fatalf("failed claim metered %v tokens, want 0", got)
+		}
+		var unclaimed int
+		dbfx.QueryRow(t, `SELECT count(*) FROM task_usage WHERE task_id = $1 AND terminal_metered_at IS NULL`, taskID).Scan(&unclaimed)
+		if unclaimed != 1 {
+			t.Fatalf("unclaimed rows after the failed claim = %d, want the snapshot row left unclaimed", unclaimed)
+		}
+
+		dropTrigger()
+		report(false, http.StatusOK)
+		report(false, http.StatusOK)
+		if got := metered(t, m); got != 150 {
+			t.Fatalf("metered %v tokens after the replays, want exactly one terminal report (150)", got)
+		}
+	})
+
+	t.Run("commit lost", func(t *testing.T) {
+		h, m, taskID, _ := setup(t)
+		mode := &atomic.Value{}
+		h.TxStarter = commitFaultStarter{inner: testHandler.TxStarter, mode: mode}
+		path := "/api/daemon/tasks/" + taskID + "/usage"
+		send := func(want int) {
+			t.Helper()
+			body := map[string]any{"usage": []TaskUsagePayload{entry}}
+			testutil.Call(t, h.ReportTaskUsage, withURLParam(newOwnerDaemonRequest(http.MethodPost, path, body), "taskId", taskID)).Want(want)
+		}
+		mode.Store("lost")
+		send(http.StatusInternalServerError)
+		if got := metered(t, m); got != 0 {
+			t.Fatalf("lost commit metered %v tokens, want 0", got)
+		}
+		send(http.StatusOK)
+		send(http.StatusOK)
+		if got := metered(t, m); got != 150 {
+			t.Fatalf("metered %v tokens after the replays, want 150", got)
+		}
+	})
+
+	t.Run("commit landed but reported failure", func(t *testing.T) {
+		h, m, taskID, _ := setup(t)
+		mode := &atomic.Value{}
+		h.TxStarter = commitFaultStarter{inner: testHandler.TxStarter, mode: mode}
+		path := "/api/daemon/tasks/" + taskID + "/usage"
+		send := func(want int) {
+			t.Helper()
+			body := map[string]any{"usage": []TaskUsagePayload{entry}}
+			testutil.Call(t, h.ReportTaskUsage, withURLParam(newOwnerDaemonRequest(http.MethodPost, path, body), "taskId", taskID)).Want(want)
+		}
+		mode.Store("committed")
+		send(http.StatusInternalServerError)
+		send(http.StatusOK)
+		// The claim committed with the first attempt, so nothing ever meters
+		// it: at most once, accepting this one under-count.
+		if got := metered(t, m); got != 0 {
+			t.Fatalf("metered %v tokens, want 0: the replay must not meter a claim that already committed", got)
+		}
+		rows, err := h.Queries.GetTaskUsage(context.Background(), parseUUID(taskID))
+		if err != nil || len(rows) != 1 || rows[0].InputTokens != 100 {
+			t.Fatalf("stored usage = %+v, err=%v; want the reported row", rows, err)
+		}
+	})
 }

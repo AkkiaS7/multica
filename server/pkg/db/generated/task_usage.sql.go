@@ -24,11 +24,11 @@ type ClaimTaskUsageTerminalMeterParams struct {
 	Model    string      `json:"model"`
 }
 
-// Marks the row's terminal report as metered. One row means this is the first
-// terminal report for it and the caller records the usage metrics; zero means a
-// replay (or the row is gone) and must not be metered again. The IS NULL guard
-// is re-checked after a concurrent claim commits, so two replays racing each
-// other still meter once.
+// Marks the row's terminal report as metered. Run it in the same transaction
+// as the UpsertTaskUsage it follows, and meter only after that transaction
+// commits with exactly one row claimed; zero rows means a replay that must not
+// be metered again. The IS NULL guard is re-checked after a concurrent claim
+// commits, so two replays racing each other still meter once.
 func (q *Queries) ClaimTaskUsageTerminalMeter(ctx context.Context, arg ClaimTaskUsageTerminalMeterParams) (int64, error) {
 	result, err := q.db.Exec(ctx, claimTaskUsageTerminalMeter, arg.TaskID, arg.Provider, arg.Model)
 	if err != nil {

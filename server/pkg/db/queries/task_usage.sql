@@ -26,11 +26,11 @@ DO UPDATE SET
     updated_at = now();
 
 -- name: ClaimTaskUsageTerminalMeter :execrows
--- Marks the row's terminal report as metered. One row means this is the first
--- terminal report for it and the caller records the usage metrics; zero means a
--- replay (or the row is gone) and must not be metered again. The IS NULL guard
--- is re-checked after a concurrent claim commits, so two replays racing each
--- other still meter once.
+-- Marks the row's terminal report as metered. Run it in the same transaction
+-- as the UpsertTaskUsage it follows, and meter only after that transaction
+-- commits with exactly one row claimed; zero rows means a replay that must not
+-- be metered again. The IS NULL guard is re-checked after a concurrent claim
+-- commits, so two replays racing each other still meter once.
 UPDATE task_usage
 SET terminal_metered_at = now()
 WHERE task_id = $1 AND provider = $2 AND model = $3
