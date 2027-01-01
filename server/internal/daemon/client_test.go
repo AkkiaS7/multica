@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -446,6 +448,98 @@ func TestFailTask_RetriesOnTransient5xxThenSucceeds(t *testing.T) {
 	}
 	if got := calls.Load(); got != 3 {
 		t.Fatalf("expected 3 attempts (2 transient 5xx + 1 success), got %d", got)
+	}
+}
+
+// TestReportTaskUsage_RetriesAcrossServerRestart pins that the final usage
+// report survives the same outage window the terminal complete/fail callbacks
+// ride out: a dropped connection and a 503 while the server restarts must not
+// discard the run's only usage delivery.
+func TestReportTaskUsage_RetriesAcrossServerRestart(t *testing.T) {
+	defer noSleepRetry(t)()
+
+	var calls atomic.Int32
+	var delivered atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			// Server goes away mid-request: the client sees a transport error.
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			conn.Close()
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode usage body: %v", err)
+			}
+			if _, ok := body["snapshot"]; ok {
+				t.Error("final usage report must not be flagged as a snapshot")
+			}
+			delivered.Store(string(body["usage"]))
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	usage := []TaskUsageEntry{{Provider: "claude", Model: "m", InputTokens: 100, OutputTokens: 7}}
+	if err := c.ReportTaskUsage(context.Background(), "task-1", usage); err != nil {
+		t.Fatalf("ReportTaskUsage: %v", err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("expected 3 attempts (disconnect + 503 + success), got %d", got)
+	}
+	got, _ := delivered.Load().(string)
+	if !strings.Contains(got, `"input_tokens":100`) {
+		t.Fatalf("delivered usage = %s, want the original entry", got)
+	}
+}
+
+// TestReportTaskUsage_ReplaysAfterProcessedRequestLosesResponse pins the
+// ambiguous case: the server read the whole report (and may have stored it)
+// but the connection dropped before the response. The daemon cannot tell this
+// from a report that never arrived, so it replays the identical body; the
+// server side keeps that replay from metering twice.
+func TestReportTaskUsage_ReplaysAfterProcessedRequestLosesResponse(t *testing.T) {
+	defer noSleepRetry(t)()
+
+	var calls atomic.Int32
+	bodies := make([]string, 0, 2)
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		mu.Lock()
+		bodies = append(bodies, string(data))
+		mu.Unlock()
+		if calls.Add(1) == 1 {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			conn.Close()
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	usage := []TaskUsageEntry{{Provider: "claude", Model: "m", InputTokens: 100}}
+	if err := NewClient(srv.URL).ReportTaskUsage(context.Background(), "task-1", usage); err != nil {
+		t.Fatalf("ReportTaskUsage: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 || bodies[0] != bodies[1] {
+		t.Fatalf("reports = %q, want the processed one replayed unchanged", bodies)
 	}
 }
 

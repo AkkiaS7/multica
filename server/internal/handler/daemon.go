@@ -6684,6 +6684,47 @@ func authoritativeCostTicks(ticks int64) pgtype.Int8 {
 	return pgtype.Int8{Int64: ticks, Valid: true}
 }
 
+// storeTerminalUsage writes a terminal usage row and claims its metering in
+// one transaction, and reports whether the caller should meter it: true only
+// when the transaction committed and the claim took exactly one row.
+//
+// The daemon replays a terminal report whose response it did not receive, so
+// metering is at most once per (task, provider, model): a replay after a
+// committed claim does not meter, and any failure before the commit leaves
+// neither the row nor the claim behind and returns an error, so the caller can
+// ask for the replay that meters it. A commit whose outcome is unknown may
+// have claimed the row; its replay then meters nothing, which under-counts
+// once rather than double-counting.
+//
+// Two statements in a transaction rather than one upsert: an upsert that sets
+// terminal_metered_at cannot also return whether it was NULL before without
+// RETURNING OLD (PostgreSQL 18) or relying on xmax / timestamp equality, and
+// the claim's IS NULL guard already serializes concurrent replays on the
+// row lock the upsert takes.
+func (h *Handler) storeTerminalUsage(ctx context.Context, params db.UpsertTaskUsageParams) (stored, meter bool, err error) {
+	tx, err := h.TxStarter.Begin(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	defer tx.Rollback(ctx)
+	qtx := h.Queries.WithTx(tx)
+	rows, err := qtx.UpsertTaskUsage(ctx, params)
+	if err != nil || rows == 0 {
+		// Zero rows: the task is gone, so there is nothing to meter either.
+		return false, false, err
+	}
+	claimed, err := qtx.ClaimTaskUsageTerminalMeter(ctx, db.ClaimTaskUsageTerminalMeterParams{
+		TaskID: params.TaskID, Provider: params.Provider, Model: params.Model,
+	})
+	if err != nil {
+		return false, false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, false, err
+	}
+	return true, claimed == 1, nil
+}
+
 func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	taskID := chi.URLParam(r, "taskId")
 
@@ -6716,6 +6757,7 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	var runtimeProvider string
 	runtimeProviderLoaded := false
 	updated := false
+	terminalFailed := false
 	for _, u := range req.Usage {
 		provider := normalizeProvider(u.Provider)
 		if provider == "" {
@@ -6747,7 +6789,7 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			}
 			continue
 		}
-		stored, err := h.Queries.UpsertTaskUsage(r.Context(), db.UpsertTaskUsageParams{
+		params := db.UpsertTaskUsageParams{
 			TaskID:           task.ID,
 			Provider:         provider,
 			Model:            u.Model,
@@ -6757,43 +6799,61 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 			CacheWriteTokens: u.CacheWriteTokens,
 			CostUsdTicks:     authoritativeCostTicks(u.CostUSDTicks),
 			CreditsMicros:    reportedCredits(u.CreditsMicros),
-		})
-		if err != nil {
-			slog.Warn("upsert task usage failed", "task_id", taskID, "model", u.Model, "error", err)
+		}
+		// A snapshot reports the run's total so far, so it is not a new charge:
+		// RecordLLMUsage adds, and each flush would bill the tokens the previous
+		// flush already billed. The terminal report carries them once — and at
+		// most once, since the daemon replays it across outages
+		// (storeTerminalUsage).
+		if req.Snapshot {
+			stored, err := h.Queries.UpsertTaskUsage(r.Context(), params)
+			if err != nil {
+				slog.Warn("upsert task usage failed", "task_id", taskID, "model", u.Model, "error", err)
+				continue
+			}
+			if stored == 0 {
+				// The task was deleted after it was loaded above; there is
+				// nothing left to record the usage against.
+				slog.Warn("upsert task usage skipped: task deleted", "task_id", taskID, "model", u.Model)
+				continue
+			}
+			updated = true
 			continue
 		}
-		if stored == 0 {
-			// The task was deleted after it was loaded above; there is nothing
-			// left to record the usage against.
+		stored, meter, err := h.storeTerminalUsage(r.Context(), params)
+		if err != nil {
+			// Neither stored nor metered: answer 5xx below so the daemon
+			// replays the report and the replay meters it.
+			slog.Error("store terminal task usage failed", "task_id", taskID, "model", u.Model, "error", err)
+			terminalFailed = true
+			continue
+		}
+		if !stored {
 			slog.Warn("upsert task usage skipped: task deleted", "task_id", taskID, "model", u.Model)
 			continue
 		}
 		updated = true
-		// A snapshot reports the run's total so far, so it is not a new charge:
-		// RecordLLMUsage adds, and each flush would bill the tokens the previous
-		// flush already billed. The terminal report carries them once.
-		if !req.Snapshot {
-			h.TaskService.CaptureTaskUsage(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSDTicks)
+		if !meter {
+			continue
 		}
+		h.TaskService.CaptureTaskUsage(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSDTicks)
 
 		// Surface prompt-cache effectiveness per run so cache hit rates are
 		// observable in logs, not just queryable from runtime_usage. The ratio
 		// is cached input over total input-side tokens; a persistently low
 		// value flags a prompt prefix that is not being reused across runs
 		// (e.g. volatile values poisoning the cacheable prefix). MUL-3887.
-		if !req.Snapshot {
-			if totalInput := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens; totalInput > 0 {
-				slog.Info("task prompt-cache usage",
-					"task_id", taskID,
-					"provider", provider,
-					"model", u.Model,
-					"input_tokens", u.InputTokens,
-					"output_tokens", u.OutputTokens,
-					"cache_read_tokens", u.CacheReadTokens,
-					"cache_write_tokens", u.CacheWriteTokens,
-					"cache_read_ratio", float64(u.CacheReadTokens)/float64(totalInput),
-				)
-			}
+		if totalInput := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens; totalInput > 0 {
+			slog.Info("task prompt-cache usage",
+				"task_id", taskID,
+				"provider", provider,
+				"model", u.Model,
+				"input_tokens", u.InputTokens,
+				"output_tokens", u.OutputTokens,
+				"cache_read_tokens", u.CacheReadTokens,
+				"cache_write_tokens", u.CacheWriteTokens,
+				"cache_read_ratio", float64(u.CacheReadTokens)/float64(totalInput),
+			)
 		}
 	}
 
@@ -6815,6 +6875,10 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	if terminalFailed {
+		writeError(w, http.StatusInternalServerError, "failed to record task usage")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
