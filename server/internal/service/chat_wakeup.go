@@ -789,8 +789,9 @@ type chatWakeupDecision struct {
 	// watchLast ends a repeating watch with this wake.
 	watchState *string
 	watchLast  bool
-	// endReason ends the wakeup without a turn.
-	endReason string
+	// ended is the wakeup a decision already ended without a turn, in the
+	// transaction that evaluated it.
+	ended db.ChatWakeup
 }
 
 // Why a wakeup ended without a turn, shown to the person.
@@ -843,9 +844,9 @@ func (s *ChatWakeupService) process(ctx context.Context, id pgtype.UUID) (pgtype
 	if err != nil || decision == nil {
 		return locked.UpdatedAt, err
 	}
-	if decision.endReason != "" {
-		_, err := s.end(ctx, locked.ChatSessionID, locked.ID, "fired", decision.endReason)
-		return decision.snapshot.UpdatedAt, err
+	if decision.ended.ID.Valid {
+		s.publish(ctx, decision.ended, pgtype.UUID{})
+		return decision.ended.UpdatedAt, nil
 	}
 	// Condition evaluation can itself change updated_at. After commit, use
 	// the same snapshot for dispatch and any backoff.
@@ -1416,10 +1417,9 @@ func (s *ChatWakeupService) fire(ctx context.Context, d chatWakeupDecision) (db.
 	if err != nil {
 		return db.ChatWakeup{}, err
 	}
-	content := s.turnInput(ctx, w, d.reason, d.observed, d.retry)
-	if !d.retry && d.reason != ChatWakeupReasonExpired {
-		content += describeChatWatchTurn(w, d.watchLast)
-	}
+	keepWatching := !d.retry && (d.reason == ChatWakeupReasonCondition || d.reason == ChatWakeupReasonManual) &&
+		chatWatchRepeats(w.Condition) && !d.watchLast
+	content := s.watchTurnInput(ctx, w, d.reason, d.observed, d.retry, keepWatching)
 	var task db.AgentTaskQueue
 	var fired db.ChatWakeup
 	err = s.inTx(ctx, func(_ pgx.Tx, qtx *db.Queries) error {
@@ -1687,6 +1687,13 @@ func (s *ChatWakeupService) Retry(ctx context.Context, sessionID, id pgtype.UUID
 // turnInput writes the hidden input of a wakeup turn: what the agent asked to
 // come back for, why it is awake, and the person's original words.
 func (s *ChatWakeupService) turnInput(ctx context.Context, w db.ChatWakeup, reason string, observed map[string]any, retry bool) string {
+	return s.watchTurnInput(ctx, w, reason, observed, retry, false)
+}
+
+// watchTurnInput is turnInput for a turn that may leave a repeating watch
+// active (keepWatching): every quiet ending it offers is a check-in, because
+// a silent finish would end the watch and drop later changes.
+func (s *ChatWakeupService) watchTurnInput(ctx context.Context, w db.ChatWakeup, reason string, observed map[string]any, retry, keepWatching bool) string {
 	var b strings.Builder
 	b.WriteString("[WAKEUP] A wakeup you created in this conversation started this turn. It is not a new message from the user.\n\n")
 	fmt.Fprintf(&b, "Wakeup: %s\nWhat you said you would wait for: %s\n", util.UUIDToString(w.ID), w.Title)
@@ -1749,7 +1756,11 @@ func (s *ChatWakeupService) turnInput(ctx context.Context, w db.ChatWakeup, reas
 			projectCondition = true
 			b.WriteString("Project callbacks: never treat viewing, an ordinary comment, or another person's action as resolution. Always deliver a new question, failure, follow-up or cross-issue summary.\n")
 			if handled := s.detectRequesterSelfHandledIssues(ctx, w, true); len(handled) == 1 {
-				fmt.Fprintf(&b, "Self-handled signals: the requester answered a decision or closed %s. If this turn would only repeat that same result, you MUST run `multica chat wakeup finish %s --silent --note \"Already handled on the issue\"` and end without a message.\n", handled[0], util.UUIDToString(w.ID))
+				if keepWatching {
+					fmt.Fprintf(&b, "Self-handled signals: the requester answered a decision or closed %s. If this turn would only repeat that same result, you MUST run `multica chat wakeup checkin %s --note \"Already handled on the issue\"` and end without a message; the wakeup keeps watching.\n", handled[0], util.UUIDToString(w.ID))
+				} else {
+					fmt.Fprintf(&b, "Self-handled signals: the requester answered a decision or closed %s. If this turn would only repeat that same result, you MUST run `multica chat wakeup finish %s --silent --note \"Already handled on the issue\"` and end without a message.\n", handled[0], util.UUIDToString(w.ID))
+				}
 			}
 		} else if hasSession {
 			if handled := s.detectRequesterSelfHandledIssues(ctx, w, false); len(handled) > 0 {
@@ -1793,9 +1804,14 @@ func (s *ChatWakeupService) turnInput(ctx context.Context, w db.ChatWakeup, reas
 		} else {
 			fmt.Fprintf(&b, "If nothing needs the user's attention yet, run `multica chat wakeup checkin %s --note \"<what you saw>\"` and end without a reply: nothing is sent and the next check runs on schedule. When what you are watching for has happened, reply to the user and run `multica chat wakeup finish %s`.\n", id, id)
 		}
+	case keepWatching:
+		b.WriteString(describeChatWatchTurn(w, false))
 	default:
 		if silentFeatureEnabled && wsSettings.SilentOnSelfHandled && !projectCondition {
 			fmt.Fprintf(&b, "If you verify that the requester already handled this themselves (e.g. in Inbox or on the issue) and there is no cross-issue summary or new follow-up action needed, run `multica chat wakeup finish %s --silent --note \"<brief reason>\"` and end without replying so no duplicate echo is posted.\n", id)
+		}
+		if chatWatchRepeats(w.Condition) && reason != ChatWakeupReasonExpired && !retry {
+			b.WriteString(describeChatWatchTurn(w, true))
 		}
 	}
 	return b.String()
