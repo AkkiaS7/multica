@@ -231,3 +231,28 @@ func TestForkChannelIsNewerVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestForkReleasePageAndDownloads(t *testing.T) {
+	setReleaseRepository(t, testForkReleaseRepository)
+	const base = "/" + testForkReleaseRepository + "/releases"
+	const tag = "v1.2.3-selfhost.2"
+	const asset = "multica-cli-1.2.3-selfhost.2-linux-amd64.tar.gz"
+	srv := useReleasesPage(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case base + "/latest":
+			http.Redirect(w, r, base+"/tag/"+tag, http.StatusFound)
+		case base + "/download/" + tag + "/checksums.txt":
+			w.Write([]byte("abc  " + asset + "\n"))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	latest, err := FetchLatestRelease()
+	if err != nil || latest.TagName != tag {
+		t.Fatalf("latest = %+v, err = %v", latest, err)
+	}
+	archive, err := resolveReleaseArchive(tag, "linux", "amd64", 0)
+	if err != nil || archive.url != srv.URL+base+"/download/"+tag+"/"+asset {
+		t.Fatalf("archive = %+v, err = %v", archive, err)
+	}
+}
