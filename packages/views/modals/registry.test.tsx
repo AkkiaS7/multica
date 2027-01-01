@@ -43,6 +43,7 @@ vi.mock("./feedback", () => ({
   FeedbackModal: () => <div data-testid="mock-feedback" />,
 }));
 
+vi.mock("../run-verification", () => ({ HeldRunsModal: () => null, SecondFactorPromptHost: () => null }));
 vi.mock("../extensions", () => ({
   getProjectFoldersExtension: () => null,
   getSecretScanningExtension: () => null,

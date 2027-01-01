@@ -2,6 +2,14 @@ import { createMDX } from "fumadocs-mdx/next";
 
 const withMDX = createMDX();
 
+// The web app proxies /docs and leaves these headers to this app.
+const securityHeaders = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=()" },
+];
+
 /** @type {import('next').NextConfig} */
 const config = {
   // Standalone output for the self-host docs image (Dockerfile.docs sets
@@ -11,13 +19,17 @@ const config = {
   // Otherwise `next dev` writes a generic apps/docs/AGENTS.md; agent guidance
   // lives in the root AGENTS.md.
   agentRules: false,
+  poweredByHeader: false,
   basePath: "/docs",
   // Page URLs answer HTML or Markdown by `Accept` (see proxy.ts), so caches
   // must key on it. Hosts that serve prerendered pages from their CDN apply
   // this header there; when `next start` renders a page, Next replaces `Vary`
   // with its own (next/dist/build/templates/app-page-runtime.js).
   async headers() {
-    return [{ source: "/((?!_next|api)[^.]*)", headers: [{ key: "Vary", value: "Accept" }] }];
+    return [
+      { source: "/((?!_next|api)[^.]*)", headers: [{ key: "Vary", value: "Accept" }] },
+      { source: "/:path*", headers: securityHeaders },
+    ];
   },
   // Visiting http://host/ (outside basePath) would otherwise 404 — redirect
   // to the docs root. basePath: false makes the source and destination

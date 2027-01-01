@@ -31,7 +31,9 @@ For install script or manual installs, use:
 multica update
 ```
 
-`multica update` uses GitHub Releases by default. Self-hosted installations can
+`multica update` uses GitHub Releases by default. It reads the latest version and
+downloads the CLI from `github.com`, without calling the GitHub API, so it needs no
+token and is not subject to the API rate limit. Self-hosted installations can
 point the CLI at a GitHub Releases-compatible metadata mirror and an artifact
 mirror without changing the command. To let a daemon poll that source, also
 enable self-update explicitly because self-hosted auto-update is disabled by
@@ -47,7 +49,9 @@ multica update
 The metadata mirror must serve `/repos/multica-ai/multica/releases/latest` and
 `/repos/multica-ai/multica/releases/tags/<tag>`. The artifact mirror must serve
 `/<tag>/<asset-name>` and preserve the published `checksums.txt` contents.
-When these variables are unset, the GitHub defaults remain unchanged.
+When only `MULTICA_RELEASE_DOWNLOAD_BASE_URL` is set, the CLI still reads the latest
+version from `github.com`. If your network allows `api.github.com` but not
+`github.com`, also set `MULTICA_RELEASE_API_BASE_URL=https://api.github.com`.
 
 Builds can also be linked against a different GitHub repository's Releases,
 for example a fork that publishes its own CLI artifacts:
@@ -56,11 +60,9 @@ for example a fork that publishes its own CLI artifacts:
 go build -ldflags "-X github.com/multica-ai/multica/server/internal/cli.releaseRepository=<owner>/<name>" ./cmd/multica
 ```
 
-Both the latest-release and tag lookups then use `/repos/<owner>/<name>/...`,
-and the mirror paths above change accordingly. Such builds also recognize fork
-release versions of the form `X.Y.Z-selfhost.N`: the upstream `X.Y.Z` is
-compared first and `N` breaks ties numerically. Official builds keep accepting
-only `X.Y.Z`.
+默认从指定仓库的 Releases 页面检查更新，下载校验清单和安装包。
+配置 API 镜像时，最新版本和指定标签的查询路径均使用 `/repos/<owner>/<name>/releases/...`。
+fork 构建还接受 `X.Y.Z-selfhost.N`，先比较上游版本，再按数字比较 N。官方构建只接受 `X.Y.Z`。
 
 The daemon reports its release repository when it registers, and the CLI
 update control on the Runtimes page checks that repository's latest release
@@ -825,11 +827,12 @@ multica workspace get <workspace-id> --output json
 
 Passing no `<workspace-id>` resolves to the current default workspace, so `multica workspace get` doubles as "what workspace am I on?".
 
-### List Members
+### Members & Invitations
 
 ```bash
 multica workspace member list <workspace-id>
 multica workspace member invite teammate@example.com --role member   # --role member (default) or admin
+multica workspace member invitations <workspace-id>                  # list pending invitations
 ```
 
 ### Repositories & Sparse Checkout

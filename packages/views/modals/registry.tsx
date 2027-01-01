@@ -22,6 +22,7 @@ import { RunConfirmModal } from "./run-confirm";
 import { InboxSnoozeDialog } from "../inbox/components/inbox-snooze-dialog";
 import { WorkflowHandoffModal } from "./workflow-handoff";
 import { useFeedbackDisabled } from "../common/public-links";
+import { HeldRunsModal, SecondFactorPromptHost } from "../run-verification";
 import { ThemeStoreModal } from "../settings/components/themes-dialog";
 
 type ActiveModalName = NonNullable<ReturnType<typeof useModalStore.getState>["modal"]>;
@@ -171,6 +172,17 @@ export function ModalRegistry() {
           />
         );
         break;
+      case "held-runs":
+        activeModal = (
+          <HeldRunsModal
+            key={sessionKey}
+            open={isOpen}
+            onClose={close}
+            onOpenChangeComplete={handleOpenChangeComplete}
+            data={currentData}
+          />
+        );
+        break;
       case "theme-store":
         activeModal = (
           <ThemeStoreModal
@@ -313,6 +325,7 @@ export function ModalRegistry() {
   return (
     <>
       {activeModal}
+      <SecondFactorPromptHost />
       {FoldersHost && <FoldersHost />}
       {SecretScanningHost && <SecretScanningHost />}
     </>
