@@ -25,6 +25,17 @@ DO UPDATE SET
     credits_micros = EXCLUDED.credits_micros,
     updated_at = now();
 
+-- name: ClaimTaskUsageTerminalMeter :execrows
+-- Marks the row's terminal report as metered. One row means this is the first
+-- terminal report for it and the caller records the usage metrics; zero means a
+-- replay (or the row is gone) and must not be metered again. The IS NULL guard
+-- is re-checked after a concurrent claim commits, so two replays racing each
+-- other still meter once.
+UPDATE task_usage
+SET terminal_metered_at = now()
+WHERE task_id = $1 AND provider = $2 AND model = $3
+  AND terminal_metered_at IS NULL;
+
 -- name: InsertTaskQuotaRefusalUsage :execrows
 -- A replay of a refusal must preserve usage already reported for the model.
 -- Fenced on the task like UpsertTaskUsage.

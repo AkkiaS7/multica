@@ -795,9 +795,11 @@ func (c *Client) completeTaskWithRetrySchedule(ctx context.Context, taskID, outp
 // result.Usage (the terminal complete/fail bodies carry none), and agents that
 // never emit mid-run snapshots have nothing else to fall back on, so it rides
 // the same backoff as the terminal callbacks: a server restart that the
-// complete/fail retry survives must not silently drop the run's usage.
-// UpsertTaskUsage overwrites per (task_id, provider, model), so a replay after a
-// lost response is idempotent.
+// complete/fail retry survives must not silently drop the run's usage. A
+// replay after a processed attempt lost its response is safe: the server
+// overwrites the row per (task_id, provider, model) and meters a row's
+// terminal report only once (task_usage.terminal_metered_at). The caller
+// bounds the whole call with ctx.
 func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []TaskUsageEntry) error {
 	if len(usage) == 0 {
 		return nil

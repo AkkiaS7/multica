@@ -86,7 +86,18 @@ func TestReportTaskUsageSnapshotsReplaceRowsAndOnlyMeterTerminal(t *testing.T) {
 	if got := counterValue(t, m, "multica_llm_cost_usd_total"); math.Abs(got-1) > 1e-10 {
 		t.Errorf("metered cost = %v, want final cost $1", got)
 	}
-	if len(updates) != 3 {
+
+	// The daemon retries the terminal report across outages. A replay after a
+	// processed attempt lost its response stores the same row and must not
+	// meter again.
+	report(false)
+	if got := counterValue(t, m, "multica_llm_tokens_total"); got != 380 {
+		t.Errorf("replayed terminal report metered tokens again: %v, want 380", got)
+	}
+	if got := counterValue(t, m, "multica_llm_cost_usd_total"); math.Abs(got-1) > 1e-10 {
+		t.Errorf("replayed terminal report metered cost again: %v, want $1", got)
+	}
+	if len(updates) != 4 {
 		t.Fatalf("refresh events = %d, want one per successful report", len(updates))
 	}
 	for _, update := range updates {
@@ -95,6 +106,48 @@ func TestReportTaskUsageSnapshotsReplaceRowsAndOnlyMeterTerminal(t *testing.T) {
 			payload.IssueID != issueID || payload.ChatSessionID != "" || payload.DocID != "" {
 			t.Errorf("usage refresh has wrong scope: %+v", update)
 		}
+	}
+}
+
+// A snapshot that already carries the run's final figures does not consume the
+// terminal report's metering: the first terminal report still meters once, and
+// only its replays are skipped.
+func TestReportTaskUsageTerminalAfterEqualSnapshotMetersOnce(t *testing.T) {
+	agentID := dbfx.Agent(t, "terminal replay agent", testRuntimeID)
+	taskID := dbfx.Task(t, agentID, testutil.Cols{"issue_id": dbfx.Issue(t, "terminal replay"), "runtime_id": testRuntimeID, "status": "running"})
+	h := *testHandler
+	h.Bus = events.New()
+	h.TaskService = service.NewTaskService(h.Queries, testPool, h.Hub, h.Bus)
+	m := obsmetrics.NewBusinessMetrics()
+	h.TaskService.Metrics = m
+	path := "/api/daemon/tasks/" + taskID + "/usage"
+	entries := []TaskUsagePayload{
+		{Provider: "anthropic", Model: "claude-opus-5", InputTokens: 100, OutputTokens: 50},
+		{Provider: "anthropic", Model: "claude-sonnet-5", InputTokens: 7, OutputTokens: 3},
+	}
+	report := func(snapshot bool) {
+		t.Helper()
+		body := map[string]any{"usage": entries}
+		if snapshot {
+			body["snapshot"] = true
+		}
+		testutil.Call(t, h.ReportTaskUsage, withURLParam(newOwnerDaemonRequest(http.MethodPost, path, body), "taskId", taskID)).Want(http.StatusOK)
+	}
+
+	report(true)
+	if got := counterValue(t, m, "multica_llm_tokens_total"); got != 0 {
+		t.Fatalf("snapshot metered %v tokens, want 0", got)
+	}
+	for range 3 {
+		report(false)
+		if got := counterValue(t, m, "multica_llm_tokens_total"); got != 160 {
+			t.Fatalf("metered tokens = %v after terminal reports, want both models once (160)", got)
+		}
+	}
+	var metered int
+	dbfx.QueryRow(t, `SELECT count(*) FROM task_usage WHERE task_id = $1 AND terminal_metered_at IS NOT NULL`, taskID).Scan(&metered)
+	if metered != len(entries) {
+		t.Fatalf("terminal-metered rows = %d, want %d", metered, len(entries))
 	}
 }
 

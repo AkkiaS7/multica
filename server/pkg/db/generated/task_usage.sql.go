@@ -11,6 +11,32 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const claimTaskUsageTerminalMeter = `-- name: ClaimTaskUsageTerminalMeter :execrows
+UPDATE task_usage
+SET terminal_metered_at = now()
+WHERE task_id = $1 AND provider = $2 AND model = $3
+  AND terminal_metered_at IS NULL
+`
+
+type ClaimTaskUsageTerminalMeterParams struct {
+	TaskID   pgtype.UUID `json:"task_id"`
+	Provider string      `json:"provider"`
+	Model    string      `json:"model"`
+}
+
+// Marks the row's terminal report as metered. One row means this is the first
+// terminal report for it and the caller records the usage metrics; zero means a
+// replay (or the row is gone) and must not be metered again. The IS NULL guard
+// is re-checked after a concurrent claim commits, so two replays racing each
+// other still meter once.
+func (q *Queries) ClaimTaskUsageTerminalMeter(ctx context.Context, arg ClaimTaskUsageTerminalMeterParams) (int64, error) {
+	result, err := q.db.Exec(ctx, claimTaskUsageTerminalMeter, arg.TaskID, arg.Provider, arg.Model)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const getIssueUsageSummary = `-- name: GetIssueUsageSummary :one
 WITH usage AS (
     SELECT
@@ -90,7 +116,7 @@ func (q *Queries) GetIssueUsageSummary(ctx context.Context, issueID pgtype.UUID)
 }
 
 const getTaskUsage = `-- name: GetTaskUsage :many
-SELECT id, task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at, updated_at, cost_usd_ticks, credits_micros FROM task_usage
+SELECT id, task_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, created_at, updated_at, cost_usd_ticks, credits_micros, terminal_metered_at FROM task_usage
 WHERE task_id = $1
 ORDER BY model
 `
@@ -117,6 +143,7 @@ func (q *Queries) GetTaskUsage(ctx context.Context, taskID pgtype.UUID) ([]TaskU
 			&i.UpdatedAt,
 			&i.CostUsdTicks,
 			&i.CreditsMicros,
+			&i.TerminalMeteredAt,
 		); err != nil {
 			return nil, err
 		}

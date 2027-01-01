@@ -309,6 +309,11 @@ const (
 	// During daemon restart pollLoop still imposes its separate 30-second
 	// process drain boundary.
 	terminalTaskReportTimeout = 6 * time.Minute
+	// terminalUsageReportTimeout bounds the final usage report, retries
+	// included. It covers defaultTerminalRetrySchedule's 124s of backoff plus
+	// a fast-failing attempt or so; attempts that hang for the client's 30s
+	// timeout use the budget up sooner.
+	terminalUsageReportTimeout = 150 * time.Second
 )
 
 // terminalTaskReport is the single daemon-side representation of a terminal
@@ -7135,10 +7140,15 @@ func (d *Daemon) handleTaskWithPendingEnvMark(ctx context.Context, task Task, sl
 	// goroutine. Both claude.go and codex.go populate result.Usage even when
 	// runCtx is cancelled, so dropping this on the cancelled path silently
 	// under-reports billing.
+	// The usage report retries across server outages (ReportTaskUsage), and the
+	// terminal report below only starts after it, so it gets its own bound:
+	// hanging attempts must not hold the terminal report back for minutes.
 	if len(result.Usage) > 0 {
-		if usageErr := d.client.ReportTaskUsage(finalCtx, task.ID, result.Usage); usageErr != nil {
+		usageCtx, usageCancel := context.WithTimeout(finalCtx, terminalUsageReportTimeout)
+		if usageErr := d.client.ReportTaskUsage(usageCtx, task.ID, result.Usage); usageErr != nil {
 			taskLog.Warn("report task usage failed", "error", usageErr)
 		}
+		usageCancel()
 	}
 
 	// Check if we were cancelled by the polling goroutine.

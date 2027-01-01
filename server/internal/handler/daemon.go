@@ -6684,6 +6684,21 @@ func authoritativeCostTicks(ticks int64) pgtype.Int8 {
 	return pgtype.Int8{Int64: ticks, Valid: true}
 }
 
+// claimTerminalUsageMeter reports whether this terminal usage report is the
+// first for its row and should be metered. A failed claim meters anyway: an
+// unavailable check must not silently drop the run from the usage metrics,
+// and the pre-claim behaviour was to meter every terminal report.
+func (h *Handler) claimTerminalUsageMeter(ctx context.Context, taskUUID pgtype.UUID, provider, model, taskID string) bool {
+	claimed, err := h.Queries.ClaimTaskUsageTerminalMeter(ctx, db.ClaimTaskUsageTerminalMeterParams{
+		TaskID: taskUUID, Provider: provider, Model: model,
+	})
+	if err != nil {
+		slog.Warn("claim terminal usage meter failed; metering anyway", "task_id", taskID, "model", model, "error", err)
+		return true
+	}
+	return claimed > 0
+}
+
 func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 	taskID := chi.URLParam(r, "taskId")
 
@@ -6771,29 +6786,30 @@ func (h *Handler) ReportTaskUsage(w http.ResponseWriter, r *http.Request) {
 		updated = true
 		// A snapshot reports the run's total so far, so it is not a new charge:
 		// RecordLLMUsage adds, and each flush would bill the tokens the previous
-		// flush already billed. The terminal report carries them once.
-		if !req.Snapshot {
-			h.TaskService.CaptureTaskUsage(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSDTicks)
+		// flush already billed. The terminal report carries them once — and
+		// only once: the daemon retries it across outages, so a replay whose
+		// earlier attempt was processed must not meter again.
+		if req.Snapshot || !h.claimTerminalUsageMeter(r.Context(), task.ID, provider, u.Model, taskID) {
+			continue
 		}
+		h.TaskService.CaptureTaskUsage(r.Context(), task, provider, u.Model, u.InputTokens, u.OutputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.CostUSDTicks)
 
 		// Surface prompt-cache effectiveness per run so cache hit rates are
 		// observable in logs, not just queryable from runtime_usage. The ratio
 		// is cached input over total input-side tokens; a persistently low
 		// value flags a prompt prefix that is not being reused across runs
 		// (e.g. volatile values poisoning the cacheable prefix). MUL-3887.
-		if !req.Snapshot {
-			if totalInput := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens; totalInput > 0 {
-				slog.Info("task prompt-cache usage",
-					"task_id", taskID,
-					"provider", provider,
-					"model", u.Model,
-					"input_tokens", u.InputTokens,
-					"output_tokens", u.OutputTokens,
-					"cache_read_tokens", u.CacheReadTokens,
-					"cache_write_tokens", u.CacheWriteTokens,
-					"cache_read_ratio", float64(u.CacheReadTokens)/float64(totalInput),
-				)
-			}
+		if totalInput := u.InputTokens + u.CacheReadTokens + u.CacheWriteTokens; totalInput > 0 {
+			slog.Info("task prompt-cache usage",
+				"task_id", taskID,
+				"provider", provider,
+				"model", u.Model,
+				"input_tokens", u.InputTokens,
+				"output_tokens", u.OutputTokens,
+				"cache_read_tokens", u.CacheReadTokens,
+				"cache_write_tokens", u.CacheWriteTokens,
+				"cache_read_ratio", float64(u.CacheReadTokens)/float64(totalInput),
+			)
 		}
 	}
 
