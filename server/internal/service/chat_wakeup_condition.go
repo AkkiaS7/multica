@@ -381,23 +381,11 @@ func (s *ChatWakeupService) evaluateChatCondition(ctx context.Context, tx pgx.Tx
 			return false, "", nil, err
 		}
 		observed := map[string]any{"issue": c.Identifier, "status": status}
-		if c.Status != "" {
-			return status == c.Status, "status:" + status, observed, nil
-		}
-		category, err := issuestatus.CategoryWithError(ctx, q, w.WorkspaceID, status)
+		// Stored single-issue conditions always carry a state or a status
+		// key, so the shared matcher's empty-state default never applies.
+		met, err := chatConditionStatusMatches(ctx, q, w.WorkspaceID, status, c.State, c.Status)
 		if err != nil {
 			return false, "", nil, err
-		}
-		var met bool
-		switch c.State {
-		case "ready":
-			met = status == "in_review" || category == "done" || category == "closed"
-		case "done":
-			met = category == "done"
-		case "ended":
-			met = category == "done" || category == "closed"
-		case "in_review", "blocked":
-			met = status == c.State
 		}
 		if !met && c.WakeOnBlocked && chatIssueStatusBlocked(status) {
 			// Same early wake the multi-issue form offers: a blocked issue

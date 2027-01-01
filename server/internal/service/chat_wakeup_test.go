@@ -328,6 +328,40 @@ func TestChatWakeupIssueConditionWakesOnBlocked(t *testing.T) {
 		t.Fatalf("turn input does not say the issue is blocked:\n%s", input.Content)
 	}
 
+	// An exact status target wakes early the same way.
+	exact := f.fx.Issue(t, "Wait for review")
+	cond, _ = json.Marshal(map[string]any{"type": "issue", "issue_id": exact, "status": "in_review", "wake_on_blocked": true})
+	w = f.create(t, ChatWakeupInput{Condition: cond})
+	f.fx.Exec(t, "UPDATE issue SET status = 'awaiting_decision' WHERE id = $1", exact)
+	f.dueNow(t, w.ID)
+	got = f.process(t, w.ID)
+	if got.Status != "fired" {
+		t.Fatalf("exact status target did not wake early on awaiting_decision: %+v", got)
+	}
+	if _, input := f.turn(t, got); !strings.Contains(input.Content, `"trigger":"blocked"`) {
+		t.Fatalf("exact status early wake lacks the blocked trigger:\n%s", input.Content)
+	}
+
+	// A target that is itself blocked is reached, not an early wake.
+	for _, target := range []map[string]any{{"status": "blocked"}, {"state": "blocked"}} {
+		reached := f.fx.Issue(t, "Wait for the block")
+		raw := map[string]any{"type": "issue", "issue_id": reached, "wake_on_blocked": true}
+		for k, v := range target {
+			raw[k] = v
+		}
+		cond, _ = json.Marshal(raw)
+		w = f.create(t, ChatWakeupInput{Condition: cond})
+		f.fx.Exec(t, "UPDATE issue SET status = 'blocked' WHERE id = $1", reached)
+		f.dueNow(t, w.ID)
+		got = f.process(t, w.ID)
+		if got.Status != "fired" {
+			t.Fatalf("target %v was not reached: %+v", target, got)
+		}
+		if _, input := f.turn(t, got); strings.Contains(input.Content, `"trigger"`) {
+			t.Fatalf("target %v reached but reported as an early wake:\n%s", target, input.Content)
+		}
+	}
+
 	// Not opted in: a blocked issue keeps the wait going, as before.
 	quiet := f.fx.Issue(t, "Wait quietly")
 	cond, _ = json.Marshal(map[string]any{"type": "issue", "issue_id": quiet, "state": "ready"})
