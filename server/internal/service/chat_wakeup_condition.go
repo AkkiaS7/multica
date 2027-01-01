@@ -28,9 +28,11 @@ type ChatWakeupCondition struct {
 	IssueID    string `json:"issue_id,omitempty"`
 	Identifier string `json:"identifier,omitempty"` // display
 	// issues: arbitrary batch of issues watched together (1..50).
-	IssueIDs      []string `json:"issue_ids,omitempty"`
-	Identifiers   []string `json:"identifiers,omitempty"` // display
-	WakeOnBlocked bool     `json:"wake_on_blocked,omitempty"`
+	IssueIDs    []string `json:"issue_ids,omitempty"`
+	Identifiers []string `json:"identifiers,omitempty"` // display
+	// issue / issues: also wake early once a watched issue is blocked or
+	// awaiting_decision while the target is not reached yet.
+	WakeOnBlocked bool `json:"wake_on_blocked,omitempty"`
 	// issue / issues: ready | done | ended | in_review | blocked, or Status for one status key.
 	State  string `json:"state,omitempty"`
 	Status string `json:"status,omitempty"`
@@ -205,7 +207,7 @@ func (s *ChatWakeupService) normalizeChatCondition(ctx context.Context, tx pgx.T
 		if err != nil {
 			return nil, err
 		}
-		out = ChatWakeupCondition{Type: c.Type, IssueID: util.UUIDToString(id), Identifier: identifier}
+		out = ChatWakeupCondition{Type: c.Type, IssueID: util.UUIDToString(id), Identifier: identifier, WakeOnBlocked: c.WakeOnBlocked}
 		switch {
 		case c.Status != "" && c.State != "":
 			return nil, badChatCondition("use state or status, not both")
@@ -397,6 +399,12 @@ func (s *ChatWakeupService) evaluateChatCondition(ctx context.Context, tx pgx.Tx
 		case "in_review", "blocked":
 			met = status == c.State
 		}
+		if !met && c.WakeOnBlocked && chatIssueStatusBlocked(status) {
+			// Same early wake the multi-issue form offers: a blocked issue
+			// usually waits on someone, so report it instead of waiting on.
+			observed["trigger"] = "blocked"
+			return true, "status:" + status, observed, nil
+		}
 		return met, "status:" + status, observed, nil
 	case "issues":
 		parsedIDs := make([]pgtype.UUID, 0, len(c.IssueIDs))
@@ -464,7 +472,7 @@ func (s *ChatWakeupService) evaluateChatCondition(ctx context.Context, tx pgx.Tx
 			if err != nil {
 				return false, "", nil, err
 			}
-			isBlocked := !satisfied && (row.status == "blocked" || row.status == "awaiting_decision")
+			isBlocked := !satisfied && chatIssueStatusBlocked(row.status)
 			if satisfied {
 				readyCount++
 			}
@@ -575,10 +583,14 @@ func describeChatCondition(raw []byte) string {
 	}
 	switch c.Type {
 	case "issue":
+		desc := fmt.Sprintf("%s is %s", c.Identifier, strings.ReplaceAll(c.State, "_", " "))
 		if c.Status != "" {
-			return fmt.Sprintf("%s reaches status %s", c.Identifier, c.Status)
+			desc = fmt.Sprintf("%s reaches status %s", c.Identifier, c.Status)
 		}
-		return fmt.Sprintf("%s is %s", c.Identifier, strings.ReplaceAll(c.State, "_", " "))
+		if c.WakeOnBlocked {
+			return desc + " (or it becomes blocked)"
+		}
+		return desc
 	case "issues":
 		target := strings.ReplaceAll(c.State, "_", " ")
 		if c.Status != "" {
@@ -608,6 +620,12 @@ func describeChatCondition(raw []byte) string {
 		return fmt.Sprintf("a person replies on %s", c.Identifier)
 	}
 	return c.Type
+}
+
+// chatIssueStatusBlocked reports the statuses that wake an issue or issues
+// condition early when it asks to wake on blocked.
+func chatIssueStatusBlocked(status string) bool {
+	return status == "blocked" || status == "awaiting_decision"
 }
 
 func chatConditionStatusMatches(
