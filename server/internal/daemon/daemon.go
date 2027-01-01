@@ -221,7 +221,8 @@ type taskMessageRetryPolicy struct {
 	// minBackoff and maxBackoff space the attempts within a streak, so a
 	// restarting server is not hit on every tick.
 	minBackoff, maxBackoff time.Duration
-	// maxMessages and maxBytes cap the buffer a streak can build up; past
+	// maxMessages and maxBytes cap the buffer a streak can build up, checked
+	// on every append while it lasts, so no retry report exceeds them; past
 	// either, the oldest messages are dropped first.
 	maxMessages int
 	maxBytes    int
@@ -252,18 +253,18 @@ func (p taskMessageRetryPolicy) nextBackoff(prev time.Duration) time.Duration {
 	return min(2*prev, p.maxBackoff)
 }
 
-// overflow reports how many of the oldest messages in buffered must go for
-// the rest to fit the caps. The newest message always stays.
-func (p taskMessageRetryPolicy) overflow(buffered []TaskMessageData) int {
-	keep, size := 0, 0
-	for i := len(buffered) - 1; i >= 0; i-- {
-		size += bufferedTaskMessageBytes(buffered[i])
-		if keep > 0 && (keep+1 > p.maxMessages || size > p.maxBytes) {
-			break
-		}
-		keep++
+// trimOldest drops the oldest messages of buffered until the rest fit the
+// caps, always keeping the newest one. size is buffered's total
+// bufferedTaskMessageBytes; the kept size is returned with it. Dropped entries
+// are zeroed so the backing array no longer holds on to their content.
+func (p taskMessageRetryPolicy) trimOldest(buffered []TaskMessageData, size int) (kept []TaskMessageData, keptSize, dropped int) {
+	for len(buffered) > 1 && (len(buffered) > p.maxMessages || size > p.maxBytes) {
+		size -= bufferedTaskMessageBytes(buffered[0])
+		buffered[0] = TaskMessageData{}
+		buffered = buffered[1:]
+		dropped++
 	}
-	return len(buffered) - keep
+	return buffered, size, dropped
 }
 
 // bufferedTaskMessageBytes approximates what a message adds to a report body.
@@ -12692,6 +12693,25 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 		var pendingType string
 		var pendingAt time.Time
 		var batch []TaskMessageData
+		retry := d.taskMessageRetryPolicy()
+		// While a failing streak lasts (limitBatch), batch is held to the
+		// retry caps on every append, so neither the buffer nor the next
+		// report can outgrow them; batchBytes is its size then.
+		// droppedOverCap counts what the caps pushed out since the last log.
+		var limitBatch bool
+		var batchBytes, droppedOverCap int
+		trimBatchLocked := func() {
+			var dropped int
+			batch, batchBytes, dropped = retry.trimOldest(batch, batchBytes)
+			droppedOverCap += dropped
+		}
+		appendBatchLocked := func(m TaskMessageData) {
+			batch = append(batch, m)
+			if limitBatch {
+				batchBytes += bufferedTaskMessageBytes(m)
+				trimBatchLocked()
+			}
+		}
 		callIDToTool := map[string]string{}
 		// Provider IDs can restart on a same-task retry (for example item_0).
 		// Allocate opaque transcript IDs per execution, including orphan results,
@@ -12718,7 +12738,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				return
 			}
 			s := msgSeq.Add(1)
-			batch = append(batch, TaskMessageData{
+			appendBatchLocked(TaskMessageData{
 				Seq:       int(s),
 				Type:      pendingType,
 				Content:   pendingContent.String(),
@@ -12764,23 +12784,36 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 		// them until done, and the final one waits for it to exit. So these
 		// need no lock.
 		flushInterval := taskMessageFlushInterval
-		retry := d.taskMessageRetryPolicy()
 		// A failing streak starts at the first retryable failure after a
 		// stored report and ends at the next stored report or a rejection
 		// (the server is up). While it lasts, reports wait out retryAt.
 		var failingSince, retryAt time.Time
 		var backoff time.Duration
-		endStreak := func() { failingSince, retryAt, backoff = time.Time{}, time.Time{}, 0 }
+		endStreak := func() {
+			failingSince, retryAt, backoff = time.Time{}, time.Time{}, 0
+			mu.Lock()
+			limitBatch, batchBytes = false, 0
+			mu.Unlock()
+		}
+		logDroppedOverCap := func(dropped int) {
+			if dropped > 0 {
+				taskLog.Warn("dropped task messages over the retry buffer limit", "count", dropped)
+			}
+		}
 		flush := func() {
 			mu.Lock()
 			sealPendingLocked()
+			dropped := droppedOverCap
+			droppedOverCap = 0
 			if !failingSince.IsZero() && time.Now().Before(retryAt) {
 				mu.Unlock()
+				logDroppedOverCap(dropped)
 				return
 			}
 			toSend := batch
-			batch = nil
+			batch, batchBytes = nil, 0
 			mu.Unlock()
+			logDroppedOverCap(dropped)
 			if len(toSend) == 0 {
 				return
 			}
@@ -12819,13 +12852,15 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				// commit from being stored twice.
 				mu.Lock()
 				batch = append(toSend, batch...)
-				dropped := retry.overflow(batch)
-				batch = batch[dropped:]
-				mu.Unlock()
-				if dropped > 0 {
-					taskLog.Warn("dropped task messages over the retry buffer limit", "count", dropped)
+				limitBatch = true
+				batchBytes = 0
+				for _, m := range batch {
+					batchBytes += bufferedTaskMessageBytes(m)
 				}
-				taskLog.Debug("failed to report task messages; retrying after backoff", "error", err, "count", len(toSend)-dropped, "backoff", backoff)
+				trimBatchLocked()
+				retained := len(batch)
+				mu.Unlock()
+				taskLog.Debug("failed to report task messages; retrying after backoff", "error", err, "retained", retained, "backoff", backoff)
 				return
 			}
 			endStreak()
@@ -12875,7 +12910,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 				if msg.Type == agent.MessageNotice {
 					mu.Lock()
 					sealPendingLocked()
-					batch = append(batch, TaskMessageData{Seq: int(msgSeq.Add(1)), Type: taskMessageNotice, Content: msg.Content + "\n\n", CreatedAt: time.Now().UTC()})
+					appendBatchLocked(TaskMessageData{Seq: int(msgSeq.Add(1)), Type: taskMessageNotice, Content: msg.Content + "\n\n", CreatedAt: time.Now().UTC()})
 					mu.Unlock()
 					continue
 				}
@@ -12937,7 +12972,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 						callIDToTool[msg.CallID] = msg.Tool
 					}
 					s := msgSeq.Add(1)
-					batch = append(batch, TaskMessageData{
+					appendBatchLocked(TaskMessageData{
 						Seq:       int(s),
 						Type:      "tool_use",
 						CallID:    transcriptCallID(msg.CallID),
@@ -12980,7 +13015,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					}
 					s := msgSeq.Add(1)
 					taskLog.Info("tool_result observed", "seq", s, "tool", toolName, "call_id", msg.CallID)
-					batch = append(batch, TaskMessageData{
+					appendBatchLocked(TaskMessageData{
 						Seq:       int(s),
 						Type:      "tool_result",
 						CallID:    transcriptCallID(msg.CallID),
@@ -13013,7 +13048,7 @@ func (d *Daemon) executeAndDrain(ctx context.Context, backend agent.Backend, pro
 					mu.Lock()
 					sealPendingLocked()
 					s := msgSeq.Add(1)
-					batch = append(batch, TaskMessageData{
+					appendBatchLocked(TaskMessageData{
 						Seq:       int(s),
 						Type:      "error",
 						Content:   msg.Content,
