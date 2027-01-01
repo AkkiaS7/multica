@@ -449,6 +449,55 @@ func TestFailTask_RetriesOnTransient5xxThenSucceeds(t *testing.T) {
 	}
 }
 
+// TestReportTaskUsage_RetriesAcrossServerRestart pins that the final usage
+// report survives the same outage window the terminal complete/fail callbacks
+// ride out: a dropped connection and a 503 while the server restarts must not
+// discard the run's only usage delivery.
+func TestReportTaskUsage_RetriesAcrossServerRestart(t *testing.T) {
+	defer noSleepRetry(t)()
+
+	var calls atomic.Int32
+	var delivered atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch calls.Add(1) {
+		case 1:
+			// Server goes away mid-request: the client sees a transport error.
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err != nil {
+				t.Errorf("hijack: %v", err)
+				return
+			}
+			conn.Close()
+		case 2:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			var body map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode usage body: %v", err)
+			}
+			if _, ok := body["snapshot"]; ok {
+				t.Error("final usage report must not be flagged as a snapshot")
+			}
+			delivered.Store(string(body["usage"]))
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL)
+	usage := []TaskUsageEntry{{Provider: "claude", Model: "m", InputTokens: 100, OutputTokens: 7}}
+	if err := c.ReportTaskUsage(context.Background(), "task-1", usage); err != nil {
+		t.Fatalf("ReportTaskUsage: %v", err)
+	}
+	if got := calls.Load(); got != 3 {
+		t.Fatalf("expected 3 attempts (disconnect + 503 + success), got %d", got)
+	}
+	got, _ := delivered.Load().(string)
+	if !strings.Contains(got, `"input_tokens":100`) {
+		t.Fatalf("delivered usage = %s, want the original entry", got)
+	}
+}
+
 func TestPostJSONWithRetry_TransientExhausts(t *testing.T) {
 	defer noSleepRetry(t)()
 

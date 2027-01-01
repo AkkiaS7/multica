@@ -791,13 +791,20 @@ func (c *Client) completeTaskWithRetrySchedule(ctx context.Context, taskID, outp
 	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/complete", taskID), body, nil, schedule)
 }
 
+// ReportTaskUsage posts the run's final usage. It is the only delivery of
+// result.Usage (the terminal complete/fail bodies carry none), and agents that
+// never emit mid-run snapshots have nothing else to fall back on, so it rides
+// the same backoff as the terminal callbacks: a server restart that the
+// complete/fail retry survives must not silently drop the run's usage.
+// UpsertTaskUsage overwrites per (task_id, provider, model), so a replay after a
+// lost response is idempotent.
 func (c *Client) ReportTaskUsage(ctx context.Context, taskID string, usage []TaskUsageEntry) error {
 	if len(usage) == 0 {
 		return nil
 	}
-	return c.postJSON(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
+	return c.postJSONWithRetry(ctx, fmt.Sprintf("/api/daemon/tasks/%s/usage", taskID), map[string]any{
 		"usage": usage,
-	}, nil)
+	}, nil, defaultTerminalRetrySchedule)
 }
 
 // ReportTaskUsageSnapshot posts the same rows mid-run, as a cumulative snapshot
@@ -1775,7 +1782,7 @@ func (c *Client) GetRuntimeProfiles(ctx context.Context, workspaceID, daemonID s
 }
 
 // defaultTerminalRetrySchedule is the backoff used by postJSONWithRetry for
-// terminal task callbacks (CompleteTask / FailTask). N entries → N+1 attempts
+// terminal task callbacks (CompleteTask / FailTask / final ReportTaskUsage). N entries → N+1 attempts
 // in the worst case (one immediate + N retries). Five backoffs totalling
 // 124s is wide enough to ride out the short upstream blips we've seen
 // (MUL-2780) without leaving the task stuck if the outage outlives the
