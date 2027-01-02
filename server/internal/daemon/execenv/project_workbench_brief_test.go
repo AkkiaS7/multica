@@ -31,7 +31,10 @@ func TestWriteWorkflowChatIncludesProjectLeadContractOnlyForProjectMainChat(t *t
 		"multica project edit-description",
 		"mention://issue/",
 		"multica chat wakeup create",
-		"--until-issue <id> --state ready --wake-on-blocked",
+		"--until-issue <id> --state settled --repeat --expires-in",
+		"multica chat wakeup checkin <wakeup-id>",
+		"--until-issues <id1>,<id2>,... --state ready --title",
+		"waits until every issue is ready",
 		"multica project checkin-silent",
 		`multica chat search "<keywords>"`,
 		`multica chat history --around <message_id>`,
@@ -53,6 +56,9 @@ func TestWriteWorkflowChatIncludesProjectLeadContractOnlyForProjectMainChat(t *t
 		if !strings.Contains(got, want) {
 			t.Fatalf("project main chat brief missing %q:\n%s", want, got)
 		}
+	}
+	if strings.Contains(got, "--wake-on-blocked") {
+		t.Fatalf("project main chat brief should no longer recommend --wake-on-blocked:\n%s", got)
 	}
 }
 
