@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -304,5 +305,59 @@ func removeTreeLinkSafe(root string) error {
 			return nil
 		})
 	}
+	err = os.RemoveAll(root)
+	if err == nil || !info.IsDir() {
+		return err
+	}
+	// Some tools leave subtrees the owner itself cannot delete from: Go's
+	// module cache marks directories 0555 and files 0444, so unlinking their
+	// children fails with EACCES and the entry would stay in the trash forever,
+	// failing again on every drain. Grant the owner access back and retry once.
+	if !restoreOwnerDeletePermissions(root) {
+		return err
+	}
 	return os.RemoveAll(root)
+}
+
+// restoreOwnerDeletePermissions walks root without following links and adds
+// the owner permission bits os.RemoveAll needs: rwx on directories (list and
+// unlink children) and, on Windows, write on regular files (a read-only
+// attribute blocks deletion there). Entries the daemon does not own fail the
+// chmod and are left as they are. Reports whether any mode was changed.
+func restoreOwnerDeletePermissions(root string) (changed bool) {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d == nil {
+			return nil
+		}
+		if d.Type()&linkedDirModes != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		var want fs.FileMode
+		switch {
+		case d.IsDir():
+			want = 0o700
+		case d.Type().IsRegular() && runtime.GOOS == "windows":
+			want = 0o200
+		default:
+			return nil
+		}
+		// os.Chmod follows links, so re-check the entry itself right before
+		// changing it rather than trusting the directory listing.
+		info, err := os.Lstat(p)
+		if err != nil || info.Mode()&linkedDirModes != 0 {
+			return nil
+		}
+		perm := info.Mode().Perm()
+		if perm&want == want {
+			return nil
+		}
+		if os.Chmod(p, perm|want) == nil {
+			changed = true
+		}
+		return nil
+	})
+	return changed
 }
